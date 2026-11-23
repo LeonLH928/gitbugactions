@@ -12,9 +12,12 @@ from gitbugactions.github_api import GithubToken
 class GitHubWorkflow(ABC):
     __UNSUPPORTED_OS = [
         "windows-latest",
+        "windows-2025",
         "windows-2022",
         "windows-2019",
         "windows-2016",
+        "macos-15",
+        "macos-14",
         "macos-13",
         "macos-13-xl",
         "macos-latest",
@@ -22,7 +25,11 @@ class GitHubWorkflow(ABC):
         "macos-latest-xl",
         "macos-12-xl",
         "macos-11",
+        "ubuntu-26.04",
+        "ubuntu-24.04",
+        "ubuntu-24.04-arm",
         "ubuntu-22.04",
+        "ubuntu-22.04-arm",
         "ubuntu-20.04",
         "ubuntu-18.04",
     ]
@@ -100,6 +107,7 @@ class GitHubWorkflow(ABC):
                     "strategy" in job
                     and isinstance(job["strategy"], dict)
                     and "matrix" in job["strategy"]
+                    and isinstance(job["strategy"]["matrix"], dict)
                 ):
                     if (
                         "include" in job["strategy"]["matrix"]
@@ -166,6 +174,7 @@ class GitHubWorkflow(ABC):
                     "strategy" in job
                     and isinstance(job["strategy"], dict)
                     and "matrix" in job["strategy"]
+                    and isinstance(job["strategy"]["matrix"], dict)
                 ):
                     for key, value in job["strategy"]["matrix"].items():
                         if isinstance(value, list):

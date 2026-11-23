@@ -1,6 +1,7 @@
 from typing import Dict, List, Optional, Set, Tuple
 from junitparser import TestCase
 from pathlib import Path
+import glob
 import re
 import logging
 import os
@@ -72,35 +73,49 @@ class DotNetWorkflow(GitHubWorkflow):
         logger.info(f"Detected source directories: {self.source_dirs}")
         logger.info(f"Detected test directories: {self.test_dirs}")
 
-        # Instrument the test directories
-        for test_dir in self.test_dirs:
-            # Add the test logger to the test directory
-            self.doc["jobs"][test_step_indices[0][0]]["steps"].insert(
-                test_step_indices[0][1],
-                {
-                    "name": f"Add test logger to {test_dir}",
-                    "run": (
-                        f"cd {test_dir} && "
-                        f"dotnet add package JUnitXml.TestLogger --version 5.0.0 && "
-                        f"dotnet build && cd .."
-                    ),
-                },
+        # Instrument each job that contains test steps (before its first test step)
+        jobs_with_tests = list(
+            dict.fromkeys(job_name for job_name, _ in test_step_indices)
+        )
+        for target_job in jobs_with_tests:
+            first_idx = min(
+                step_idx for jn, step_idx in test_step_indices if jn == target_job
             )
-
-            # Update the indices to account for the new step
-            test_step_indices = [
-                (job_name, step_index + 1) for job_name, step_index in test_step_indices
-            ]
+            for test_dir in sorted(self.test_dirs):
+                self.doc["jobs"][target_job]["steps"].insert(
+                    first_idx,
+                    {
+                        "name": f"Add test logger to {test_dir}",
+                        "run": (
+                            f'(cd "{test_dir}" && '
+                            f"(dotnet add package JUnitXml.TestLogger --version 5.0.0 || "
+                            f"dotnet add package JUnitXml.TestLogger)) || true"
+                        ),
+                    },
+                )
+                first_idx += 1
+                test_step_indices = [
+                    (jn, idx + 1) if jn == target_job else (jn, idx)
+                    for jn, idx in test_step_indices
+                ]
 
         # Instrument the test steps
         for test_step_index in test_step_indices:
-            # Modify the original test command to use the logger
+            # Modify each dotnet test line individually so multi-line scripts and extra loggers work
             original_command = self.doc["jobs"][test_step_index[0]]["steps"][
                 test_step_index[1]
             ]["run"]
+            new_lines = []
+            for line in original_command.splitlines():
+                if self._is_test_command(line) and "junit;LogFilePath=" not in line:
+                    line = re.sub(
+                        r"\b(dotnet\s+test)\b",
+                        r'\1 --logger:"junit;LogFilePath=TestResults/test-results.xml"',
+                        line,
+                    )
+                new_lines.append(line)
             self.doc["jobs"][test_step_index[0]]["steps"][test_step_index[1]]["run"] = (
-                f"{original_command.strip()} "
-                f'--logger:"junit;LogFilePath=TestResults/test-results.xml"'
+                "\n".join(new_lines)
             )
 
     def instrument_offline_execution(self):
@@ -108,8 +123,8 @@ class DotNetWorkflow(GitHubWorkflow):
 
     def get_test_results(self, repo_path) -> List[TestCase]:
         self.set_project_structure(repo_path, no_ignore=True)
-        if self.test_dirs is None:
-            raise ValueError(f"Test directories not found in {self.path}")
+        if not self.test_dirs:
+            return []
 
         parser = JUnitXMLParser()
 
@@ -118,6 +133,12 @@ class DotNetWorkflow(GitHubWorkflow):
         for test_dir in self.test_dirs:
             results_path = str(Path(repo_path, test_dir, "TestResults"))
             test_results.extend(parser.get_test_results(results_path))
+
+        if not test_results:
+            for report_file in sorted(
+                glob.glob(str(Path(repo_path, "**", "TestResults", "*.xml")), recursive=True)
+            ):
+                test_results.extend(parser.get_test_results(report_file))
 
         return test_results
 

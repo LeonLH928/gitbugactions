@@ -20,7 +20,7 @@ from junitparser import Error, TestCase
 from gitbugactions.actions.action import Action
 from gitbugactions.actions.workflow import GitHubWorkflow
 from gitbugactions.actions.workflow_factory import GitHubWorkflowFactory
-from gitbugactions.docker.client import DockerClient
+from gitbugactions.docker.client import DockerClient, remove_container_and_volumes
 from gitbugactions.github_api import GithubToken
 from gitbugactions.utils.repo_state_manager import RepoStateManager
 
@@ -277,7 +277,12 @@ class Act:
         # Run act with -b (bind working directory) and --reuse (keep container for export/extraction)
         self.flags = "-b --reuse"
 
-        self.__DEFAULT_RUNNERS = f"-P ubuntu-latest={runner_image}"
+        self.__DEFAULT_RUNNERS = (
+            f"-P ubuntu-latest={runner_image} "
+            f"-P ubuntu-24.04={runner_image} "
+            f"-P ubuntu-22.04={runner_image} "
+            f"-P ubuntu-20.04={runner_image}"
+        )
         self.timeout = timeout
         self.fail_strategy = fail_strategy
 
@@ -414,7 +419,13 @@ class Act:
             except Exception as e:
                 logging.debug(f"Could not list new containers fallback: {e}")
 
-        tests = workflow.get_test_results(repo_path)
+        try:
+            tests = workflow.get_test_results(repo_path)
+        except Exception as e:
+            logging.warning(
+                f"Failed to parse test results from host path '{repo_path}': {e}"
+            )
+            tests = []
         if not tests:
             for container in new_containers:
                 try:
@@ -439,14 +450,7 @@ class Act:
 
         if not self.reuse:
             for container in new_containers:
-                try:
-                    container.stop(timeout=1)
-                except Exception:
-                    pass
-                try:
-                    container.remove(v=True, force=True)
-                except Exception:
-                    pass
+                remove_container_and_volumes(client, container)
 
         if not tests:
             tests = workflow.get_test_results(
@@ -538,6 +542,8 @@ class GitHubActions:
                     continue
 
                 workflow.instrument_jobs()
+                if not workflow.doc.get("jobs"):
+                    continue
                 if workflow.has_matrix_include_exclude():
                     continue
 
@@ -563,6 +569,36 @@ class GitHubActions:
                 workflow.path = new_path
 
                 self.test_workflows.append(workflow)
+
+        def _wf_sort_key(wf: GitHubWorkflow):
+            bname = os.path.basename(wf.path).lower()
+            is_dep_rel = any(
+                k in bname
+                for k in (
+                    "release",
+                    "deploy",
+                    "publish",
+                    "e2e",
+                    "windows",
+                    "macos",
+                    "osx",
+                    "emscripten",
+                    "android",
+                    "ios",
+                    "docker",
+                    "coverage",
+                    "tutorial",
+                    "bench",
+                    "fuzz",
+                )
+            )
+            is_primary = any(
+                k in bname
+                for k in ("test", "ci", "unit", "check", "build", "main", "linux")
+            )
+            return (1 if is_dep_rel else 0, 0 if is_primary else 1, bname)
+
+        self.test_workflows.sort(key=_wf_sort_key)
 
     def get_actions(self) -> Set[Action]:
         actions: Set[Action] = set()

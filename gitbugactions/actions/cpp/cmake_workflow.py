@@ -32,8 +32,10 @@ class CMakeWorkflow(GitHubWorkflow):
                                 if m:
                                     self.result_file = m.group(1).replace('"', "")
                             else:
-                                step["run"] = step["run"].replace(
-                                    "ctest", "ctest --output-junit " + self.result_file
+                                step["run"] = re.sub(
+                                    r"(?<![A-Za-z0-9_-])ctest\b",
+                                    f"ctest --output-junit {self.result_file}",
+                                    step["run"],
                                 )
 
                 # CMake doesn't support 'ctest --output-junit' before 3.21.4
@@ -43,7 +45,7 @@ class CMakeWorkflow(GitHubWorkflow):
                     job["env"]["CMAKE_VERSION"] = "latest"
 
     def get_test_results(self, repo_path) -> List[TestCase]:
-        search_path = str(Path(repo_path, "**", "*", self.result_file))
+        search_path = str(Path(repo_path, "**", self.result_file))
         files = glob.glob(search_path, recursive=True)
         all_results = []
         parser = JUnitXMLParser()

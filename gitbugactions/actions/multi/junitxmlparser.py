@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 from typing import List, Union
 
@@ -29,8 +30,14 @@ class JUnitXMLParser(TestParser):
 
         # Check if it is an xml file
         if file.suffix == ".xml":
+            if not file.exists() or file.stat().st_size == 0:
+                return tests
             # Load the XML file with the JUnit XML parser
-            xml = JUnitXml.fromfile(str(file))
+            try:
+                xml = JUnitXml.fromfile(str(file))
+            except Exception as e:
+                logging.warning(f"Failed to parse JUnit XML '{file}': {e}")
+                return tests
             if xml is not None:
                 # Start the recursive function on the root element
                 tests.extend(self.__get_test_results_xml(xml))

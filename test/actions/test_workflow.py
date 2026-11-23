@@ -361,3 +361,63 @@ def test_instrument_jobs_keeps_jobs_using_expressions_for_now(yml_file):
     job_len_before = len(workflow.doc["jobs"])
     workflow.instrument_jobs()
     assert len(workflow.doc["jobs"]) == job_len_before
+
+
+def test_junit_xml_parser_empty_and_malformed(tmp_path):
+    from gitbugactions.actions.multi.junitxmlparser import JUnitXMLParser
+
+    empty_xml = tmp_path / "empty.xml"
+    empty_xml.write_text("")
+    malformed_xml = tmp_path / "malformed.xml"
+    malformed_xml.write_text("<testsuite><testcase")
+
+    parser = JUnitXMLParser()
+    assert parser.get_test_results(str(empty_xml)) == []
+    assert parser.get_test_results(str(malformed_xml)) == []
+
+
+def test_cmake_root_report_and_ctest_regex(tmp_path):
+    (tmp_path / "report.xml").write_text(
+        '<testsuite name="root" tests="1"><testcase classname="Root" name="t1"/></testsuite>'
+    )
+    build_dir = tmp_path / "build"
+    build_dir.mkdir()
+    (build_dir / "report.xml").write_text(
+        '<testsuite name="sub" tests="1"><testcase classname="Sub" name="t2"/></testsuite>'
+    )
+
+    wf = CMakeWorkflow(str("test/resources/test_workflows/cpp/cmake_without_output_junit.yml"))
+    results = wf.get_test_results(str(tmp_path))
+    assert {t.name for t in results} == {"t1", "t2"}
+
+    wf.doc = {
+        "jobs": {
+            "build": {
+                "steps": [
+                    {"run": "cmake --ctest-args foo && ctest --output-on-failure"}
+                ]
+            }
+        }
+    }
+    wf.instrument_test_steps()
+    run_cmd = wf.doc["jobs"]["build"]["steps"][0]["run"]
+    assert "--ctest --output-junit" not in run_cmd
+    assert "cmake --ctest-args foo && ctest --output-junit report.xml --output-on-failure" == run_cmd
+
+
+def test_instrument_os_modern_runners():
+    wf = CMakeWorkflow("test/resources/test_workflows/cpp/cmake_without_output_junit.yml")
+    wf.doc = {
+        "jobs": {
+            "a": {"runs-on": "ubuntu-24.04", "steps": [{"run": "ctest"}]},
+            "b": {
+                "runs-on": "${{ matrix.os }}",
+                "strategy": {"matrix": {"os": ["ubuntu-24.04", "macos-15", "windows-2025"]}},
+                "steps": [{"run": "ctest"}],
+            },
+        }
+    }
+    wf.instrument_os()
+    assert wf.doc["jobs"]["a"]["runs-on"] == "ubuntu-latest"
+    assert wf.doc["jobs"]["b"]["runs-on"] == "ubuntu-latest"
+    assert wf.doc["jobs"]["b"]["strategy"]["matrix"]["os"] == ["ubuntu-latest"]

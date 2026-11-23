@@ -12,7 +12,11 @@ import uuid
 
 from pathlib import Path
 from typing import Optional, Callable
-from gitbugactions.docker.client import DockerClient
+from gitbugactions.docker.client import (
+    DockerClient,
+    prune_unused_act_volumes,
+    remove_container_and_volumes,
+)
 from github import Repository
 
 from gitbugactions.actions.actions import (
@@ -49,8 +53,8 @@ def run_workflow(repo_path, workflow, language, base_image=None):
 
         # Act creates names for the containers by hashing the content of the workflows
         # To avoid conflicts between threads, we randomize the name
-        actions.test_workflows[0].doc["name"] = str(uuid.uuid4())
-        actions.save_workflows()
+        workflow.doc["name"] = str(uuid.uuid4())
+        workflow.save_yaml(workflow.path)
 
         # Run the workflow
         return actions.run_workflow(workflow, act_cache_dir=act_cache_dir)
@@ -84,6 +88,8 @@ class CollectReposStrategy(RepoStrategy):
 
     def handle_repo(self, repo: Repository):
         with self.lock:
+            if self.max_repos is not None and self.success_counter >= self.max_repos:
+                return
             self.counter += 1
             idx = self.counter
         target_str = f"/{self.max_repos}" if self.max_repos else ""
@@ -154,41 +160,48 @@ class CollectReposStrategy(RepoStrategy):
                 data["using_template_workflow"] = True
                 actions.save_workflows()
 
-            # If we have at least one test workflow, run it
+            # Try candidate test workflows (prioritized CI/test workflows first)
             if len(actions.test_workflows) >= 1:
-                wf_path = actions.test_workflows[0].path
-                logging.info(
-                    f"   ↳ 🏃 [Repo {idx}{target_str}] Chạy test workflow '{wf_path}' qua Act "
-                    f"({len(actions.test_workflows)} workflows tìm thấy)..."
-                )
+                for wf_idx, candidate_wf in enumerate(actions.test_workflows[:3], 1):
+                    wf_path = candidate_wf.path
+                    logging.info(
+                        f"   ↳ 🏃 [Repo {idx}{target_str}] Chạy test workflow ({wf_idx}/{min(len(actions.test_workflows), 3)}) '{wf_path}' qua Act "
+                        f"({len(actions.test_workflows)} workflows tìm thấy)..."
+                    )
 
-                act_run = run_workflow(
-                    repo_path,
-                    actions.test_workflows[0],
-                    lang,
-                )
-                data["actions_successful"] = not act_run.failed
-                data["actions_run"] = act_run.asdict()
-                res_str = "SUCCESS" if not act_run.failed else "FAILED"
-                num_tests = len(act_run.tests) if act_run.tests else 0
-                logging.info(
-                    f"   ↳ 🏁 [Repo {idx}{target_str}] Act hoàn tất trong {act_run.elapsed_time:.1f}s | "
-                    f"Kết quả: {res_str} | Tests: {num_tests}"
-                )
+                    act_run = run_workflow(
+                        repo_path,
+                        candidate_wf,
+                        lang,
+                    )
+                    num_tests = len(act_run.tests) if act_run.tests else 0
+                    data["actions_successful"] = (not act_run.failed) and (num_tests > 0)
+                    data["actions_run"] = act_run.asdict()
+                    res_str = "SUCCESS" if data["actions_successful"] else "FAILED"
+                    logging.info(
+                        f"   ↳ 🏁 [Repo {idx}{target_str}] Act hoàn tất trong {act_run.elapsed_time:.1f}s | "
+                        f"Kết quả: {res_str} | Tests: {num_tests}"
+                    )
+                    if data["actions_successful"]:
+                        break
             else:
                 logging.info(
                     f"   ↳ ℹ️ [Repo {idx}{target_str}] Không tìm thấy test workflow nào, bỏ qua chạy test"
                 )
 
             delete_repo_clone(repo_clone)
-            self.save_data(data, repo)
             with self.lock:
                 if data["actions_successful"]:
+                    if self.max_repos is not None and self.success_counter >= self.max_repos:
+                        return
                     self.success_counter += 1
+                    self.save_data(data, repo)
+                elif self.max_repos is None:
+                    self.save_data(data, repo)
                 curr_saved = self.success_counter
             logging.info(
-                f"   ↳ 💾 [Repo {idx}{target_str}] Đã lưu metadata | "
-                f"Repos CI/CD thành công: {curr_saved}/{idx}"
+                f"   ↳ 💾 [Repo {idx}{target_str}] Đã xử lý metadata | "
+                f"Repos CI/CD thành công: {curr_saved}/{self.max_repos or idx}"
             )
         except Exception as e:
             logging.error(
@@ -196,7 +209,8 @@ class CollectReposStrategy(RepoStrategy):
             )
 
             delete_repo_clone(repo_clone)
-            self.save_data(data, repo)
+            if self.max_repos is None:
+                self.save_data(data, repo)
 
 
 class CollectInfraReposStrategy(CollectReposStrategy):
@@ -297,27 +311,20 @@ def cleanup_act():
         "gitbugactions:latest",
     ]
 
-    # Cleanup containers
-    for container in client.containers.list(filters={"ancestor": ancestors}):
+    # Cleanup containers along with any mounted ephemeral act-* volumes
+    for container in client.containers.list(all=True, filters={"ancestor": ancestors}):
         try:
             logging.info(f"Stopping and removing container {container.name}")
-            container.stop()
-            container.remove(v=True, force=True)
-        except Exception as e:
+            remove_container_and_volumes(client, container)
+        except Exception:
             logging.error(
                 f"Error while stopping and removing container {container.name}: {traceback.format_exc()}"
             )
 
-    # Cleanup volumes
-    for volume in client.volumes.list():
-        if volume.name.startswith("act-") and not volume.name == "act-toolcache":
-            try:
-                logging.info(f"Removing volume {volume.name}")
-                volume.remove(force=True)
-            except Exception as e:
-                logging.error(
-                    f"Error while removing volume {volume.name}: {traceback.format_exc()}"
-                )
+    # Cleanup any remaining unused ephemeral act-* volumes (preserving act-toolcache)
+    removed = prune_unused_act_volumes(client, min_age_seconds=0)
+    if removed > 0:
+        logging.info(f"Removed {removed} unused ephemeral act-* volumes")
 
 
 def collect_repos(
@@ -386,6 +393,8 @@ def collect_repos(
         out_path, use_template_workflows=use_template_workflows, max_repos=max_repos
     )
     crawler.get_repos(strategy)
+    if enable_cleanup:
+        prune_unused_act_volumes(min_age_seconds=0)
 
     t_step1_dur = time.time() - t_step1_start
     logging.info("=" * 60)

@@ -162,15 +162,21 @@ class RepoCrawler:
         target_info = f" (max target: {self.max_repos} repos)" if self.max_repos else ""
         logging.info(f"📊 [Crawler] Found {totalCount} matching repos on GitHub{target_info}")
         n_pages = math.ceil(totalCount / RepoCrawler.__PAGE_SIZE)
+        max_scan = max(self.max_repos * 25, 30) if self.max_repos is not None else None
         for p in range(n_pages):
-            if self.max_repos is not None and self.repos_submitted >= self.max_repos:
-                logging.info(f"🛑 [Crawler] Reached max_repos target ({self.max_repos}), stopping search.")
+            if self.max_repos is not None and (
+                getattr(repo_strategy, "success_counter", 0) >= self.max_repos
+                or self.repos_submitted >= max_scan
+            ):
+                logging.info(f"🛑 [Crawler] Reached target ({getattr(repo_strategy, 'success_counter', 0)}/{self.max_repos} verified, {self.repos_submitted} scanned), stopping search.")
                 break
             logging.info(f"📄 [Crawler] Fetching search page {p + 1}/{n_pages}...")
             repos = self.github.token.search_rate_limiter.request(page_list.get_page, p)
-            results = []
             for repo in repos:
-                if self.max_repos is not None and self.repos_submitted >= self.max_repos:
+                if self.max_repos is not None and (
+                    getattr(repo_strategy, "success_counter", 0) >= self.max_repos
+                    or self.repos_submitted >= max_scan
+                ):
                     break
                 args = (repo,)
                 self.futures.append(
@@ -178,8 +184,10 @@ class RepoCrawler:
                 )
                 self.repos_submitted += 1
                 logging.info(f"   ↳ 📥 [Queue {self.repos_submitted}{target_info}] Queued {repo.full_name} ({repo.stargazers_count} ⭐, {repo.language})")
-                # Check if we need to run cleanup after adding this job
-                self.__run_cleanup_if_needed()
+                if self.max_repos is not None and len(self.futures) >= self.n_workers:
+                    self.__wait_for_completion()
+                else:
+                    self.__run_cleanup_if_needed()
 
     def get_repos(self, repo_strategy: RepoStrategy):
         if self.pagination_freq is not None:
