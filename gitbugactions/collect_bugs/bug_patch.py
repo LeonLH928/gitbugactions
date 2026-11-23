@@ -143,24 +143,17 @@ class BugPatch:
         )
 
     @property
-    def prev_with_diff_failed(self):
-        return (
-            self.actions_runs[1] is not None
-            and len(self.__flat_failed_tests(self.actions_runs[1])) > 0
-        )
-
-    @property
     def curr_commit_passed(self):
         return (
-            self.actions_runs[2] is not None
-            and len(self.__flat_failed_tests(self.actions_runs[2])) == 0
+            self.actions_runs[1] is not None
+            and len(self.__flat_failed_tests(self.actions_runs[1])) == 0
         )
 
     @property
     def curr_commit_failed(self):
         return (
-            self.actions_runs[2] is not None
-            and len(self.__flat_failed_tests(self.actions_runs[2])) > 0
+            self.actions_runs[1] is not None
+            and len(self.__flat_failed_tests(self.actions_runs[1])) > 0
         )
 
     @property
@@ -180,9 +173,9 @@ class BugPatch:
     @property
     def curr_build_passed(self):
         return (
-            self.actions_runs[2] is not None
-            and not any(map(lambda run: run.failed, self.actions_runs[2]))
-            and len(self.__flat_failed_tests(self.actions_runs[2])) == 0
+            self.actions_runs[1] is not None
+            and not any(map(lambda run: run.failed, self.actions_runs[1]))
+            and len(self.__flat_failed_tests(self.actions_runs[1])) == 0
         )
 
     def get_data(self):
@@ -286,23 +279,6 @@ class BugPatch:
 
         self.__set_commit(executor.repo_clone, self.previous_commit)
         if not self.__apply_non_code_patch(executor.repo_clone):
-            return None
-        return executor.run_tests(offline=offline, keep_containers=keep_containers)
-
-    def test_previous_commit_with_diff(
-        self,
-        executor: TestExecutor,
-        offline: bool = False,
-        keep_containers: bool = False,
-    ) -> Optional[List[ActTestsRun]]:
-        executor.reset_repo()
-        # Clean .act-result before testing
-        RepoStateManager.clean_act_result_dir(executor.repo_clone.workdir)
-
-        self.__set_commit(executor.repo_clone, self.previous_commit)
-        if not self.__apply_non_code_patch(executor.repo_clone):
-            return None
-        if not self.__apply_test_patch(executor.repo_clone):
             return None
         return executor.run_tests(offline=offline, keep_containers=keep_containers)
 

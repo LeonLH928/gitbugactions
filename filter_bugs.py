@@ -98,6 +98,31 @@ def equal_test_results(old_test_results: List[Dict], new_test_results: List[Test
     return True
 
 
+def _has_infra_evidence(runs_group: List[Optional[List[ActTestsRun]]]) -> bool:
+    for run_list in runs_group:
+        for act_run in run_list or []:
+            if act_run.return_code == 124 or "exitcode '137'" in (
+                (act_run.stdout or "") + (act_run.stderr or "")
+            ):
+                return True
+    return False
+
+
+def _is_clean_pass_run(run_list: Optional[List[ActTestsRun]]) -> bool:
+    if not run_list:
+        return False
+    run = run_list[0]
+    if run.failed or run.return_code != 0 or not run.tests:
+        return False
+    for t in run.tests:
+        if any(
+            res.__class__.__name__ in ("Failure", "Error")
+            for res in (t.result or [])
+        ):
+            return False
+    return True
+
+
 def filter_bug(
     bug: Dict,
     repo_clone: pygit2.Repository,
@@ -132,7 +157,6 @@ def filter_bug(
             image_name = "gitbugactions:latest"
 
         previous_commit_runs = []
-        previous_commit_with_diff_runs = []
         current_commit_runs = []
 
         for _ in range(n_executions):
@@ -146,18 +170,6 @@ def filter_bug(
                 use_default_actions=use_default_actions,
             )
             previous_commit_runs.append(run)
-
-            if len(bug_patch.test_patch) > 0:
-                run = run_commit(
-                    bug_patch,
-                    repo_clone,
-                    diff_folder_path,
-                    image_name,
-                    bug_patch.test_previous_commit_with_diff,
-                    offline=offline,
-                    use_default_actions=use_default_actions,
-                )
-                previous_commit_with_diff_runs.append(run)
 
             run = run_commit(
                 bug_patch,
@@ -176,17 +188,8 @@ def filter_bug(
             "PIPELINE_CONFIG",
         )
 
-        for runs_group in (
-            previous_commit_runs,
-            previous_commit_with_diff_runs,
-            current_commit_runs,
-        ):
-            for run_list in runs_group:
-                for act_run in run_list or []:
-                    if act_run.return_code == 124 or "exitcode '137'" in (
-                        (act_run.stdout or "") + (act_run.stderr or "")
-                    ):
-                        bug["infra_failure"] = True
+        prev_infra_failure = _has_infra_evidence(previous_commit_runs)
+        curr_infra_failure = _has_infra_evidence(current_commit_runs)
 
         curr_empty = all(
             run is None or len(run) == 0 or run[0].tests is None or len(run[0].tests) == 0
@@ -197,25 +200,8 @@ def filter_bug(
             for run in previous_commit_runs
         )
 
-        # It is a fail if current commit runs had no tests, or (for test-based strategies) if previous had no tests
-        if curr_empty or (not is_build_strategy and prev_empty):
-            return "FAIL"
-
-        if (
-            not is_build_strategy
-            and len(bug_patch.test_patch) != 0
-            and any(
-                run is None or len(run) == 0 or run[0].tests is None or len(run[0].tests) == 0
-                for run in previous_commit_with_diff_runs
-            )
-        ):
-            return "FAIL"
-
-        if bug.get("infra_failure"):
-            return "FAIL"
-
-        # It is flaky if at least one run produces different test results
-        is_flaky = False
+        # Evaluate per-phase flakiness against Step 2 baselines
+        prev_flaky = False
         if (
             not is_build_strategy
             and bug.get("actions_runs")
@@ -225,48 +211,50 @@ def filter_bug(
         ):
             if any(
                 run is None
+                or len(run) == 0
                 or not equal_test_results(
                     bug["actions_runs"][0][0]["tests"], run[0].tests
                 )
                 for run in previous_commit_runs
             ):
-                is_flaky = True
+                prev_flaky = True
 
+        curr_flaky = False
         if (
-            not is_flaky
-            and not is_build_strategy
-            and len(bug_patch.test_patch) != 0
-            and bug.get("actions_runs")
+            bug.get("actions_runs")
             and len(bug["actions_runs"]) > 1
             and bug["actions_runs"][1]
             and bug["actions_runs"][1][0].get("tests")
         ):
             if any(
                 run is None
+                or len(run) == 0
                 or not equal_test_results(
                     bug["actions_runs"][1][0]["tests"], run[0].tests
                 )
-                for run in previous_commit_with_diff_runs
-            ):
-                is_flaky = True
-
-        if (
-            not is_flaky
-            and bug.get("actions_runs")
-            and len(bug["actions_runs"]) > 2
-            and bug["actions_runs"][2]
-            and bug["actions_runs"][2][0].get("tests")
-        ):
-            if any(
-                run is None
-                or not equal_test_results(
-                    bug["actions_runs"][2][0]["tests"], run[0].tests
-                )
                 for run in current_commit_runs
             ):
-                is_flaky = True
+                curr_flaky = True
 
-        if is_flaky:
+        curr_clean_pass = (
+            not curr_flaky
+            and not curr_infra_failure
+            and bool(current_commit_runs)
+            and all(_is_clean_pass_run(run) for run in current_commit_runs)
+        )
+
+        bug["prev_flaky"] = prev_flaky
+        bug["prev_infra_failure"] = prev_infra_failure
+        bug["curr_clean_pass"] = curr_clean_pass
+
+        # It is a fail if current commit runs had no tests, or (for test-based strategies) if previous had no tests
+        if curr_empty or (not is_build_strategy and prev_empty):
+            return "FAIL"
+
+        if prev_infra_failure or curr_infra_failure:
+            return "FAIL"
+
+        if prev_flaky or curr_flaky:
             return "FLAKY"
         # It is non-flaky if not empty and all runs are deterministic
         return "NON-FLAKY"
@@ -411,9 +399,10 @@ def filter_bugs(
                     "commit": commit,
                     "strategy": bug.get("strategy", "UNKNOWN"),
                     "status": status,
+                    "prev_flaky": bool(bug.get("prev_flaky", False)),
+                    "prev_infra_failure": bool(bug.get("prev_infra_failure", False)),
+                    "curr_clean_pass": bool(bug.get("curr_clean_pass", False)),
                 }
-                if bug.get("infra_failure"):
-                    record["infra_failure"] = True
                 if status == "NON-FLAKY":
                     with open(os.path.join(res_path, "non-flaky.json"), "a") as f:
                         f.write(json.dumps(record) + "\n")

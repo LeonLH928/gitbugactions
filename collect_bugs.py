@@ -155,7 +155,7 @@ class PatchCollector:
         bug: BugPatch,
         act_cache_dir: str,
     ) -> List[Optional[List[ActTestsRun]]]:
-        test_patch_runs = [None, None, None]
+        test_patch_runs = [None, None]
         self.__clone_repo()
 
         new_repo_path = os.path.join(tempfile.gettempdir(), str(uuid.uuid4()))
@@ -187,16 +187,10 @@ class PatchCollector:
                 return test_patch_runs
             test_patch_runs[0] = act_runs
 
-            # Previous commit with diff
-            if len(bug.test_patch) > 0:
-                act_runs = bug.test_previous_commit_with_diff(executor)
-                if act_runs is not None:
-                    test_patch_runs[1] = act_runs
-
             # Current commit
             act_runs = bug.test_current_commit(executor)
             if act_runs is not None:
-                test_patch_runs[2] = act_runs
+                test_patch_runs[1] = act_runs
         finally:
             delete_repo_clone(repo_clone)
 
@@ -593,7 +587,6 @@ def set_test_config(
         # Structural strategies first: first match wins in check_runs()
         "PIPELINE_CONFIG",
         "DEPENDENCY_CONFLICT",
-        "PASS_PASS",
         "FAIL_PASS",
         "PRE_EXISTING",
     ),
@@ -637,7 +630,6 @@ def collect_bugs(
     strategies: Tuple[str] = (
         "PIPELINE_CONFIG",
         "DEPENDENCY_CONFLICT",
-        "PASS_PASS",
         "FAIL_PASS",
         "PRE_EXISTING",
     ),
@@ -666,7 +658,7 @@ def collect_bugs(
         filter_on_commit_time_end (str, optional): If set, only commits before this date will be considered. The string must follow the format "yyyy-mm-dd HH:MM UTC".
         normalize_non_code_patch (bool, optional): If True, the non-code patch will be applied to previous commits. Defaults to True.
         strategies (Tuple[str], optional): List of strategies to be used.
-                                           The available strategies are: "PASS_PASS", "FAIL_PASS", "FAIL_FAIL", "FAIL_PASS_BUILD", "DEPENDENCY_CONFLICT", "PIPELINE_CONFIG", "PRE_EXISTING", "NORMAL_PASS".
+                                           The available strategies are: "FAIL_PASS", "FAIL_FAIL", "FAIL_PASS_BUILD", "DEPENDENCY_CONFLICT", "PIPELINE_CONFIG", "PRE_EXISTING", "NORMAL_PASS".
         pull_requests (bool, optional): If True, the commits in pull requests will be considered. Defaults to False.
         filter_linked_to_pr (bool, optional): If True, only include commits that are linked to pull requests. If False, only include commits that are not linked to pull requests. If None, include all commits. Defaults to None.
         base_image (str, optional): Base image to use for building the runner image. If None, uses default.

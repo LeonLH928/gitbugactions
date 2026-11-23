@@ -12,7 +12,6 @@ from gitbugactions.collect_bugs.collection_strategies import (
     PipelineConfigStrategy,
     PreExistingFailureStrategy,
     NormalPassStrategy,
-    PassPassStrategy,
     FailPassStrategy,
 )
 from gitbugactions.actions.actions import ActTestsRun
@@ -83,7 +82,6 @@ def test_dependency_conflict_strategy():
     bp.curr_commit_passed = True
     bp.actions_runs = [
         [DummyActTestsRun(failed=True, tests=[])],
-        None,
         [DummyActTestsRun(failed=False, tests=[DummyTest("AppTest", "test1")])],
     ]
 
@@ -117,7 +115,6 @@ def test_pipeline_config_strategy():
     bp.curr_commit_passed = True
     bp.actions_runs = [
         [DummyActTestsRun(failed=True)],
-        None,
         [DummyActTestsRun(failed=False, tests=[DummyTest("AppTest", "test1")])],
     ]
 
@@ -159,7 +156,6 @@ def test_pre_existing_failure_strategy():
 
     bp.actions_runs = [
         [run_prev],
-        None,
         [run_curr],
     ]
 
@@ -168,9 +164,9 @@ def test_pre_existing_failure_strategy():
 
     # Rejects if curr introduces a NEW failing test not in prev
     t_new_fail = DummyTest("pkg.AppTest", "testRegression", is_passed=False)
-    bp.actions_runs[2] = [DummyActTestsRun(failed=False, tests=[t_failing, t_new_fail], failed_tests=[t_failing, t_new_fail])]
+    bp.actions_runs[1] = [DummyActTestsRun(failed=False, tests=[t_failing, t_new_fail], failed_tests=[t_failing, t_new_fail])]
     assert strategy.check(bp) is False
-    bp.actions_runs[2] = [run_curr]
+    bp.actions_runs[1] = [run_curr]
 
     # Rejects if bug_patch or test_patch actually edited the still-failing test (failed fix)
     bp.test_patch = PatchSet(
@@ -196,44 +192,36 @@ def test_type_a_mutual_exclusivity_and_build_guard():
     t_pass = DummyTest("pkg.AppTest", "testOk", is_passed=True)
     t_fail = DummyTest("pkg.AppTest", "testOk", is_passed=False)
 
-    # PASS_PASS
-    pp = PassPassStrategy()
+    fp = FailPassStrategy()
     bp = MagicMock(spec=BugPatch)
     bp.bug_patch = PatchSet("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-a\n+b\n")
-    bp.test_patch = PatchSet("--- a/test_app.py\n+++ b/test_app.py\n@@ -1 +1 @@\n-x\n+y\n")
+    bp.test_patch = PatchSet("")
     bp.dependency_patch = PatchSet("")
     bp.workflow_patch = PatchSet("")
-    bp.prev_commit_passed = True
-    bp.prev_with_diff_failed = True
+    bp.prev_commit_failed = True
     bp.curr_commit_passed = True
     bp.actions_runs = [
-        [DummyActTestsRun(failed=False, tests=[t_pass])],
         [DummyActTestsRun(failed=False, tests=[t_fail], failed_tests=[t_fail])],
-        [DummyActTestsRun(failed=False, tests=[t_pass])],
-    ]
-    assert pp.check(bp) is True
-
-    # Rejects TYPE_A mixed with dependency_patch or workflow_patch
-    bp.dependency_patch = PatchSet("--- a/requirements.txt\n+++ b/requirements.txt\n@@ -1 +1 @@\n-a\n+b\n")
-    assert pp.check(bp) is False
-    bp.dependency_patch = PatchSet("")
-
-    # Rejects TYPE_A if curr had a build crash (run.failed=True)
-    bp.actions_runs[2] = [DummyActTestsRun(failed=True, tests=[t_pass])]
-    assert pp.check(bp) is False
-    bp.actions_runs[2] = [DummyActTestsRun(failed=False, tests=[t_pass])]
-
-    # FAIL_PASS rejects workflow_patch mixing and build crash on curr
-    fp = FailPassStrategy()
-    bp.test_patch = PatchSet("")
-    bp.prev_commit_failed = True
-    bp.actions_runs = [
-        [DummyActTestsRun(failed=False, tests=[t_fail], failed_tests=[t_fail])],
-        None,
         [DummyActTestsRun(failed=False, tests=[t_pass])],
     ]
     assert fp.check(bp) is True
+
+    # Rejects non-empty test_patch
+    bp.test_patch = PatchSet("--- a/test_app.py\n+++ b/test_app.py\n@@ -1 +1 @@\n-x\n+y\n")
+    assert fp.check(bp) is False
+    bp.test_patch = PatchSet("")
+
+    # Rejects TYPE_A mixed with dependency_patch or workflow_patch
+    bp.dependency_patch = PatchSet("--- a/requirements.txt\n+++ b/requirements.txt\n@@ -1 +1 @@\n-a\n+b\n")
+    assert fp.check(bp) is False
+    bp.dependency_patch = PatchSet("")
+
     bp.workflow_patch = PatchSet("--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -1 +1 @@\n-a\n+b\n")
+    assert fp.check(bp) is False
+    bp.workflow_patch = PatchSet("")
+
+    # Rejects TYPE_A if curr had a build crash (run.failed=True)
+    bp.actions_runs[1] = [DummyActTestsRun(failed=True, tests=[t_pass])]
     assert fp.check(bp) is False
 
 
@@ -251,7 +239,6 @@ def test_normal_pass_strategy():
 
     bp.actions_runs = [
         [run_prev],
-        None,
         [run_curr],
     ]
 
@@ -259,32 +246,33 @@ def test_normal_pass_strategy():
 
     # Rejects if previous had 0 tests (e.g. empty actions_runs[0])
     bp.prev_commit_passed = True
-    bp.actions_runs = [[], None, [run_curr]]
+    bp.actions_runs = [[], [run_curr]]
     assert strategy.check(bp) is False
 
-    # Rejects if prev_with_diff (actions_runs[1]) failed
-    bp.prev_with_diff_failed = True
-    bp.actions_runs = [[run_prev], [DummyActTestsRun(failed=True)], [run_curr]]
+    # Rejects if previous had a build crash
+    bp.actions_runs = [[DummyActTestsRun(failed=True, tests=[t_pass])], [run_curr]]
     assert strategy.check(bp) is False
 
     # Rejects if previous failed
-    bp.prev_with_diff_failed = False
     bp.prev_commit_passed = False
-    bp.actions_runs = [[run_prev], None, [run_curr]]
+    bp.actions_runs = [[run_prev], [run_curr]]
     assert strategy.check(bp) is False
 
 
 def test_determine_failure_type():
-    assert determine_failure_type("FLAKY", "PASS_PASS") == "TYPE_D"
+    assert determine_failure_type("FLAKY", "FAIL_PASS", prev_flaky=True, curr_clean_pass=True) == "TYPE_D"
+    assert determine_failure_type("FLAKY", "FAIL_PASS", prev_flaky=True, curr_clean_pass=False) is None
+    assert determine_failure_type("FLAKY", "NORMAL_PASS", prev_flaky=False, curr_clean_pass=False) is None
     assert determine_failure_type("FAIL", "DEPENDENCY_CONFLICT") == "TYPE_B"
     assert determine_failure_type("FAIL", "PIPELINE_CONFIG") == "TYPE_C"
     assert determine_failure_type("FAIL", "UNKNOWN") is None
-    assert determine_failure_type("FAIL", "UNKNOWN", infra_failure=True) == "TYPE_D"
+    assert determine_failure_type("FAIL", "UNKNOWN", prev_infra_failure=True, curr_clean_pass=True) == "TYPE_D"
+    assert determine_failure_type("FAIL", "UNKNOWN", prev_infra_failure=True, curr_clean_pass=False) is None
+    assert determine_failure_type("FAIL", "UNKNOWN", prev_infra_failure=False, curr_clean_pass=True) is None
     assert determine_failure_type("NON-FLAKY", "NORMAL_PASS") == "PASS"
     assert determine_failure_type("NON-FLAKY", "DEPENDENCY_CONFLICT") == "TYPE_B"
     assert determine_failure_type("NON-FLAKY", "PIPELINE_CONFIG") == "TYPE_C"
     assert determine_failure_type("NON-FLAKY", "PRE_EXISTING") == "TYPE_E"
-    assert determine_failure_type("NON-FLAKY", "PASS_PASS") == "TYPE_A"
     assert determine_failure_type("NON-FLAKY", "FAIL_PASS") == "TYPE_A"
 
 
@@ -305,10 +293,10 @@ def test_organize_bugs_multitype_manifest():
 
         # Mock collected commits
         commits = [
-            {"repository": repo, "commit_hash": "sha_a", "strategy": "PASS_PASS", "change_type": "SOURCE_ONLY"},
+            {"repository": repo, "commit_hash": "sha_a", "strategy": "FAIL_PASS", "change_type": "SOURCE_ONLY"},
             {"repository": repo, "commit_hash": "sha_b", "strategy": "DEPENDENCY_CONFLICT", "change_type": "DEPENDENCY_ONLY"},
             {"repository": repo, "commit_hash": "sha_c", "strategy": "PIPELINE_CONFIG", "change_type": "WORKFLOW_ONLY"},
-            {"repository": repo, "commit_hash": "sha_d", "strategy": "PASS_PASS", "change_type": "SOURCE_ONLY"},
+            {"repository": repo, "commit_hash": "sha_d", "strategy": "FAIL_PASS", "change_type": "SOURCE_ONLY"},
             {"repository": repo, "commit_hash": "sha_e", "strategy": "PRE_EXISTING", "change_type": "SOURCE_ONLY"},
             {"repository": repo, "commit_hash": "sha_pass", "strategy": "NORMAL_PASS", "change_type": "SOURCE_ONLY"},
         ]
@@ -379,12 +367,16 @@ def test_organize_bugs_type_d_exclusivity_and_step4_infra():
         repo_file = "acme-exclusivity"
 
         commits = [
-            # Pure FLAKY -> kept as TYPE_D
-            {"repository": repo, "commit_hash": "sha_flaky_pure", "strategy": "PASS_PASS", "change_type": "SOURCE_ONLY", "bug_patch": "diff --git a/a.py b/a.py"},
+            # Pure FLAKY on act[0] with clean act[1] -> kept as TYPE_D
+            {"repository": repo, "commit_hash": "sha_flaky_pure", "strategy": "FAIL_PASS", "change_type": "SOURCE_ONLY", "bug_patch": "diff --git a/a.py b/a.py"},
+            # Ambiently FLAKY where act[1] is not clean -> dropped
+            {"repository": repo, "commit_hash": "sha_flaky_curr_dirty", "strategy": "NORMAL_PASS", "change_type": "SOURCE_ONLY", "bug_patch": "diff --git a/c.py b/c.py"},
             # Mixed FLAKY with dependency_patch -> dropped by TYPE_D mutual exclusivity
-            {"repository": repo, "commit_hash": "sha_flaky_dep", "strategy": "PASS_PASS", "change_type": "MIXED", "dependency_patch": "diff --git a/pom.xml b/pom.xml"},
-            # FAIL with Step 4 infra_failure -> mapped to TYPE_D
-            {"repository": repo, "commit_hash": "sha_step4_infra", "strategy": "PASS_PASS", "change_type": "SOURCE_ONLY", "bug_patch": "diff --git a/b.py b/b.py"},
+            {"repository": repo, "commit_hash": "sha_flaky_dep", "strategy": "FAIL_PASS", "change_type": "MIXED", "dependency_patch": "diff --git a/pom.xml b/pom.xml"},
+            # FAIL with Step 4 prev_infra_failure + clean act[1] -> mapped to TYPE_D
+            {"repository": repo, "commit_hash": "sha_step4_infra", "strategy": "FAIL_PASS", "change_type": "SOURCE_ONLY", "bug_patch": "diff --git a/b.py b/b.py"},
+            # FAIL with infra failure only on act[1] -> dropped
+            {"repository": repo, "commit_hash": "sha_curr_infra", "strategy": "FAIL_PASS", "change_type": "SOURCE_ONLY", "bug_patch": "diff --git a/d.py b/d.py", "actions_runs": [[{"return_code": 0, "stdout": "", "stderr": ""}], [{"return_code": 124, "stdout": "", "stderr": ""}]]},
             # PASS on non-code & dependency changes -> kept as PASS
             {"repository": repo, "commit_hash": "sha_pass_noncode", "strategy": "NORMAL_PASS", "change_type": "NON_CODE_ONLY", "non_code_patch": "diff --git a/README.md b/README.md"},
         ]
@@ -394,14 +386,16 @@ def test_organize_bugs_type_d_exclusivity_and_step4_infra():
                 f.write(json.dumps(c) + "\n")
 
         with open(os.path.join(filter_dir, "flaky.json"), "w") as f:
-            f.write(json.dumps({"repository": repo, "commit": "sha_flaky_pure"}) + "\n")
-            f.write(json.dumps({"repository": repo, "commit": "sha_flaky_dep"}) + "\n")
+            f.write(json.dumps({"repository": repo, "commit": "sha_flaky_pure", "prev_flaky": True, "curr_clean_pass": True}) + "\n")
+            f.write(json.dumps({"repository": repo, "commit": "sha_flaky_curr_dirty", "prev_flaky": True, "curr_clean_pass": False}) + "\n")
+            f.write(json.dumps({"repository": repo, "commit": "sha_flaky_dep", "prev_flaky": True, "curr_clean_pass": True}) + "\n")
 
         with open(os.path.join(filter_dir, "fail.json"), "w") as f:
-            f.write(json.dumps({"repository": repo, "commit": "sha_step4_infra", "infra_failure": True}) + "\n")
+            f.write(json.dumps({"repository": repo, "commit": "sha_step4_infra", "prev_infra_failure": True, "curr_clean_pass": True}) + "\n")
+            f.write(json.dumps({"repository": repo, "commit": "sha_curr_infra", "prev_infra_failure": False, "curr_clean_pass": False}) + "\n")
 
         with open(os.path.join(filter_dir, "non-flaky.json"), "w") as f:
-            f.write(json.dumps({"repository": repo, "commit": "sha_pass_noncode"}) + "\n")
+            f.write(json.dumps({"repository": repo, "commit": "sha_pass_noncode", "curr_clean_pass": True}) + "\n")
 
         organize_bugs(collect_dir, export_dir, filter_dir, output_dir)
 
@@ -409,8 +403,10 @@ def test_organize_bugs_type_d_exclusivity_and_step4_infra():
             saved = {x["commit_hash"]: x for x in (json.loads(line) for line in f if line.strip())}
 
         assert "sha_flaky_pure" in saved and saved["sha_flaky_pure"]["failure_type"] == "TYPE_D"
+        assert "sha_flaky_curr_dirty" not in saved
         assert "sha_flaky_dep" not in saved
         assert "sha_step4_infra" in saved and saved["sha_step4_infra"]["failure_type"] == "TYPE_D"
+        assert "sha_curr_infra" not in saved
         assert "sha_pass_noncode" in saved and saved["sha_pass_noncode"]["failure_type"] == "PASS"
 
     finally:

@@ -7,18 +7,40 @@ import fire
 
 
 def has_infra_failure(bug_info: Dict) -> bool:
-    """True if any recorded run hit a timeout (124) or OOM kill (exit 137)."""
-    for runs in bug_info.get("actions_runs") or []:
-        for run in runs or []:
-            if run.get("return_code") == 124 or "exitcode '137'" in (
-                (run.get("stdout") or "") + (run.get("stderr") or "")
-            ):
-                return True
+    """True if any recorded act[0] (previous_commit) run hit a timeout (124) or OOM kill (exit 137)."""
+    runs = bug_info.get("actions_runs") or []
+    if not runs:
+        return False
+    for run in runs[0] or []:
+        if run.get("return_code") == 124 or "exitcode '137'" in (
+            (run.get("stdout") or "") + (run.get("stderr") or "")
+        ):
+            return True
     return False
 
 
+def curr_passed_cleanly(bug_info: Dict) -> bool:
+    """True if recorded act[1] (current_commit) passed cleanly with >0 tests and no failures/errors."""
+    runs = bug_info.get("actions_runs") or []
+    if len(runs) < 2 or not runs[1]:
+        return False
+    for run in runs[1]:
+        tests = run.get("tests") or []
+        if run.get("failed") or run.get("return_code", 0) != 0 or len(tests) == 0:
+            return False
+        for t in tests:
+            for res in t.get("results") or []:
+                if res.get("result") in ("Failure", "Error"):
+                    return False
+    return True
+
+
 def determine_failure_type(
-    filter_status: str, strategy: str, infra_failure: bool = False
+    filter_status: str,
+    strategy: str,
+    prev_infra_failure: bool = False,
+    prev_flaky: bool = True,
+    curr_clean_pass: bool = True,
 ) -> str | None:
     """
     Map filter execution status and collection strategy to the 5-type failure taxonomy + PASS:
@@ -26,20 +48,19 @@ def determine_failure_type(
     - TYPE_A: Semantic code bug / regression defect
     - TYPE_B: Dependency & external interference issue
     - TYPE_C: Pipeline & build configuration error
-    - TYPE_D: Environmental, non-reproducible or flaky test failure
+    - TYPE_D: Flaky test or infra failure (124/137) on act[0] with clean act[1] pass
     - TYPE_E: Pre-existing / concurrent codebase breakage
-    Returns None for a filter FAIL without infra evidence (unsound, e.g. a
-    test_patch that does not compile on the previous commit): not a Type D.
+    Returns None for unsound records (e.g. act[1] flaky/failed, or FAIL without act[0] infra evidence).
     """
     if filter_status == "FLAKY":
-        return "TYPE_D"
+        return "TYPE_D" if (prev_flaky and curr_clean_pass) else None
     elif filter_status == "FAIL":
         if strategy == "DEPENDENCY_CONFLICT":
             return "TYPE_B"
         elif strategy == "PIPELINE_CONFIG":
             return "TYPE_C"
         else:
-            return "TYPE_D" if infra_failure else None
+            return "TYPE_D" if (prev_infra_failure and curr_clean_pass) else None
     else:  # NON-FLAKY
         if strategy == "NORMAL_PASS":
             return "PASS"
@@ -109,16 +130,16 @@ def organize_bugs(
 
     # Group filtered bugs by repository
     bugs_by_repo: Dict[str, Dict[str, str]] = {}
-    infra_by_repo: Dict[str, Dict[str, bool]] = {}
+    meta_by_repo: Dict[str, Dict[str, Dict]] = {}
     for item in all_filtered_bugs:
         repo = item["repository"]
         commit = item["commit"]
         status = item.get("status", "NON-FLAKY")
         if repo not in bugs_by_repo:
             bugs_by_repo[repo] = {}
-            infra_by_repo[repo] = {}
+            meta_by_repo[repo] = {}
         bugs_by_repo[repo][commit] = status
-        infra_by_repo[repo][commit] = bool(item.get("infra_failure", False))
+        meta_by_repo[repo][commit] = item
 
     manifest = {
         "total_instances": 0,
@@ -158,15 +179,28 @@ def organize_bugs(
 
                 filter_status = commit_to_status[commit_hash]
                 strategy = bug_info.get("strategy", "UNKNOWN")
-                infra_failed = has_infra_failure(bug_info) or infra_by_repo.get(
-                    repo, {}
-                ).get(commit_hash, False)
+                meta = meta_by_repo.get(repo, {}).get(commit_hash, {})
+                prev_flaky = bool(meta.get("prev_flaky", filter_status == "FLAKY"))
+                prev_infra = has_infra_failure(bug_info) or bool(
+                    meta.get("prev_infra_failure", meta.get("infra_failure", False))
+                )
+                if "curr_clean_pass" in meta:
+                    curr_clean = bool(meta["curr_clean_pass"])
+                elif bug_info.get("actions_runs"):
+                    curr_clean = curr_passed_cleanly(bug_info)
+                else:
+                    curr_clean = True
                 failure_type = determine_failure_type(
-                    filter_status, strategy, infra_failed
+                    filter_status,
+                    strategy,
+                    prev_infra_failure=prev_infra,
+                    prev_flaky=prev_flaky,
+                    curr_clean_pass=curr_clean,
                 )
                 if failure_type is None:
                     logging.info(
-                        f"Skipping unsound {repo}@{commit_hash[:8]} ({strategy}): filter FAIL without infra evidence"
+                        f"Skipping unsound {repo}@{commit_hash[:8]} ({strategy}): "
+                        f"status={filter_status}, prev_flaky={prev_flaky}, prev_infra={prev_infra}, curr_clean={curr_clean}"
                     )
                     continue
 
