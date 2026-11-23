@@ -17,7 +17,7 @@ from docker.models.containers import Container
 
 from collect_bugs import BugPatch
 from gitbugactions.actions.actions import Act, ActCacheDirManager, ActTestsRun
-from gitbugactions.docker.client import DockerClient
+from gitbugactions.docker.client import DockerClient, remove_container_and_volumes
 from gitbugactions.docker.export import extract_diff
 from gitbugactions.test_executor import TestExecutor
 from gitbugactions.utils.actions_utils import get_default_github_actions
@@ -59,8 +59,7 @@ def create_exported_containers(
             )
 
             for container in containers:
-                container.stop()
-                container.remove(v=True, force=True)
+                remove_container_and_volumes(docker_client, container)
             return
 
         for container in containers:
@@ -74,13 +73,13 @@ def create_exported_containers(
                 else:
                     # Container already being saved. This may happen if bugs
                     # were collected from two consecutive commits
-                    container.remove(v=True, force=True)
+                    remove_container_and_volumes(docker_client, container)
                     continue
             diff_file_path = os.path.join(diff_folder_path, container.name)
             extract_diff(
                 container.id, diff_file_path, ignore_paths=["/tmp/*", "*.act-result*"]
             )
-            container.remove(v=True, force=True)
+            remove_container_and_volumes(docker_client, container)
 
             workflows = os.path.join(diff_folder_path, "workflow")
             os.mkdir(workflows)

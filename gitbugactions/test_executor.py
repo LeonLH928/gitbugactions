@@ -9,7 +9,11 @@ import schedule
 from pygit2 import Repository
 
 from gitbugactions.actions.actions import ActTestsRun, GitHubActions
-from gitbugactions.docker.client import DockerClient
+from gitbugactions.docker.client import (
+    DockerClient,
+    prune_unused_act_volumes,
+    remove_container_and_volumes,
+)
 from gitbugactions.utils.repo_state_manager import RepoStateManager
 from gitbugactions.actions.templates.template_workflows import TemplateWorkflowManager
 
@@ -56,7 +60,8 @@ class TestExecutor:
                 for container in docker.containers.list(
                     all=True, filters={"ancestor": runner_image, "status": "exited"}
                 ):
-                    container.remove(force=True)
+                    remove_container_and_volumes(docker, container)
+                prune_unused_act_volumes(docker, min_age_seconds=300)
 
             docker = DockerClient.getInstance()
             schedule.every(1).minutes.do(cleanup)
