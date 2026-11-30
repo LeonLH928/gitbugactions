@@ -11,6 +11,8 @@ from gitbugactions.collect_bugs.collection_strategies import (
     DependencyConflictStrategy,
     PipelineConfigStrategy,
     PreExistingFailureStrategy,
+    InfraFailureStrategy,
+    FlakyCandidateStrategy,
     NormalPassStrategy,
     FailPassStrategy,
 )
@@ -259,21 +261,90 @@ def test_normal_pass_strategy():
     assert strategy.check(bp) is False
 
 
+def test_infra_failure_strategy():
+    strategy = InfraFailureStrategy()
+    assert strategy.name == "INFRA_FAILURE"
+
+    t_pass = DummyTest("pkg.AppTest", "testOk", is_passed=True)
+    run_timeout = DummyActTestsRun(failed=True, tests=[])
+    run_timeout.return_code = 124
+    run_oom = DummyActTestsRun(failed=True, tests=[])
+    run_oom.stderr = "Error: exitcode '137': failure"
+    run_curr_ok = DummyActTestsRun(failed=False, tests=[t_pass])
+
+    bp = MagicMock(spec=BugPatch)
+    bp.bug_patch = PatchSet("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-a\n+b\n")
+    bp.test_patch = PatchSet("")
+    bp.dependency_patch = PatchSet("")
+    bp.workflow_patch = PatchSet("")
+    bp.curr_commit_passed = True
+    bp.actions_runs = [[run_timeout], [run_curr_ok]]
+    assert strategy.check(bp) is True
+
+    # OOM 137 also matches
+    bp.actions_runs = [[run_oom], [run_curr_ok]]
+    assert strategy.check(bp) is True
+
+    # Rejects if dependency or workflow patch is present
+    bp.dependency_patch = PatchSet("--- a/requirements.txt\n+++ b/requirements.txt\n@@ -1 +1 @@\n-a\n+b\n")
+    assert strategy.check(bp) is False
+    bp.dependency_patch = PatchSet("")
+
+    # Rejects if act[1] has 0 tests or build crash
+    bp.actions_runs = [[run_timeout], [DummyActTestsRun(failed=False, tests=[])]]
+    assert strategy.check(bp) is False
+
+
+def test_flaky_candidate_strategy():
+    strategy = FlakyCandidateStrategy()
+    assert strategy.name == "FLAKY_CANDIDATE"
+
+    t_fail = DummyTest("pkg.AppTest", "testFlaky", is_passed=False)
+    t_pass = DummyTest("pkg.AppTest", "testFlaky", is_passed=True)
+
+    bp = MagicMock(spec=BugPatch)
+    bp.bug_patch = PatchSet("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-a\n+b\n")
+    bp.test_patch = PatchSet("--- a/test_app.py\n+++ b/test_app.py\n@@ -1 +1 @@\n-x\n+y\n")
+    bp.dependency_patch = PatchSet("")
+    bp.workflow_patch = PatchSet("")
+    bp.prev_commit_failed = True
+    bp.curr_commit_passed = True
+    bp.actions_runs = [
+        [DummyActTestsRun(failed=False, tests=[t_fail], failed_tests=[t_fail])],
+        [DummyActTestsRun(failed=False, tests=[t_pass])],
+    ]
+    assert strategy.check(bp) is True
+
+    # Rejects if workflow_patch is present
+    bp.workflow_patch = PatchSet("--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -1 +1 @@\n-a\n+b\n")
+    assert strategy.check(bp) is False
+    bp.workflow_patch = PatchSet("")
+
+
 def test_determine_failure_type():
     assert determine_failure_type("FLAKY", "FAIL_PASS", prev_flaky=True, curr_clean_pass=True) == "TYPE_D"
     assert determine_failure_type("FLAKY", "FAIL_PASS", prev_flaky=True, curr_clean_pass=False) is None
     assert determine_failure_type("FLAKY", "NORMAL_PASS", prev_flaky=False, curr_clean_pass=False) is None
     assert determine_failure_type("FAIL", "DEPENDENCY_CONFLICT") == "TYPE_B"
+    assert determine_failure_type("FAIL", "DEPENDENCY_CONFLICT", curr_clean_pass=False) is None
+    assert determine_failure_type("FAIL", "DEPENDENCY_CONFLICT", prev_build_reproduced=False) is None
     assert determine_failure_type("FAIL", "PIPELINE_CONFIG") == "TYPE_C"
+    assert determine_failure_type("FAIL", "PIPELINE_CONFIG", curr_clean_pass=False) is None
+    assert determine_failure_type("FAIL", "PIPELINE_CONFIG", prev_build_reproduced=False) is None
     assert determine_failure_type("FAIL", "UNKNOWN") is None
     assert determine_failure_type("FAIL", "UNKNOWN", prev_infra_failure=True, curr_clean_pass=True) == "TYPE_D"
     assert determine_failure_type("FAIL", "UNKNOWN", prev_infra_failure=True, curr_clean_pass=False) is None
     assert determine_failure_type("FAIL", "UNKNOWN", prev_infra_failure=False, curr_clean_pass=True) is None
+    assert determine_failure_type("NON-FLAKY", "INFRA_FAILURE", prev_infra_failure=True, curr_clean_pass=True) == "TYPE_D"
+    assert determine_failure_type("NON-FLAKY", "INFRA_FAILURE", prev_infra_failure=True, curr_clean_pass=False) is None
+    assert determine_failure_type("NON-FLAKY", "FLAKY_CANDIDATE", prev_flaky=False, curr_clean_pass=True) is None
+    assert determine_failure_type("FLAKY", "FLAKY_CANDIDATE", prev_flaky=True, curr_clean_pass=True) == "TYPE_D"
     assert determine_failure_type("NON-FLAKY", "NORMAL_PASS") == "PASS"
     assert determine_failure_type("NON-FLAKY", "DEPENDENCY_CONFLICT") == "TYPE_B"
     assert determine_failure_type("NON-FLAKY", "PIPELINE_CONFIG") == "TYPE_C"
     assert determine_failure_type("NON-FLAKY", "PRE_EXISTING") == "TYPE_E"
     assert determine_failure_type("NON-FLAKY", "FAIL_PASS") == "TYPE_A"
+    assert determine_failure_type("NON-FLAKY", "UNKNOWN") is None
 
 
 def test_organize_bugs_multitype_manifest():

@@ -41,6 +41,7 @@ def determine_failure_type(
     prev_infra_failure: bool = False,
     prev_flaky: bool = True,
     curr_clean_pass: bool = True,
+    prev_build_reproduced: bool = True,
 ) -> str | None:
     """
     Map filter execution status and collection strategy to the 5-type failure taxonomy + PASS:
@@ -50,28 +51,40 @@ def determine_failure_type(
     - TYPE_C: Pipeline & build configuration error
     - TYPE_D: Flaky test or infra failure (124/137) on act[0] with clean act[1] pass
     - TYPE_E: Pre-existing / concurrent codebase breakage
-    Returns None for unsound records (e.g. act[1] flaky/failed, or FAIL without act[0] infra evidence).
+    Returns None for unsound records (e.g. act[1] flaky/failed, deterministic FLAKY_CANDIDATE,
+    unreproducible build/pipeline failures, or FAIL without act[0] infra evidence).
     """
+    if strategy == "INFRA_FAILURE":
+        return "TYPE_D" if (prev_infra_failure and curr_clean_pass) else None
+    if strategy == "FLAKY_CANDIDATE":
+        return (
+            "TYPE_D"
+            if ((prev_flaky or prev_infra_failure) and curr_clean_pass)
+            else None
+        )
+
     if filter_status == "FLAKY":
         return "TYPE_D" if (prev_flaky and curr_clean_pass) else None
     elif filter_status == "FAIL":
         if strategy == "DEPENDENCY_CONFLICT":
-            return "TYPE_B"
+            return "TYPE_B" if (curr_clean_pass and prev_build_reproduced) else None
         elif strategy == "PIPELINE_CONFIG":
-            return "TYPE_C"
+            return "TYPE_C" if (curr_clean_pass and prev_build_reproduced) else None
         else:
             return "TYPE_D" if (prev_infra_failure and curr_clean_pass) else None
     else:  # NON-FLAKY
         if strategy == "NORMAL_PASS":
             return "PASS"
         elif strategy == "DEPENDENCY_CONFLICT":
-            return "TYPE_B"
+            return "TYPE_B" if (curr_clean_pass and prev_build_reproduced) else None
         elif strategy == "PIPELINE_CONFIG":
-            return "TYPE_C"
+            return "TYPE_C" if (curr_clean_pass and prev_build_reproduced) else None
         elif strategy == "PRE_EXISTING":
             return "TYPE_E"
-        else:
+        elif strategy == "FAIL_PASS":
             return "TYPE_A"
+        else:
+            return None
 
 
 def organize_bugs(
@@ -190,12 +203,14 @@ def organize_bugs(
                     curr_clean = curr_passed_cleanly(bug_info)
                 else:
                     curr_clean = True
+                prev_build_reproduced = bool(meta.get("prev_build_reproduced", True))
                 failure_type = determine_failure_type(
                     filter_status,
                     strategy,
                     prev_infra_failure=prev_infra,
                     prev_flaky=prev_flaky,
                     curr_clean_pass=curr_clean,
+                    prev_build_reproduced=prev_build_reproduced,
                 )
                 if failure_type is None:
                     logging.info(
