@@ -178,8 +178,14 @@ class PatchCollector:
             if act_runs is None:
                 return test_patch_runs
             prev_tests_count = sum(len(r.tests) for r in act_runs)
+            has_prev_infra = any(
+                r.return_code == 124
+                or "exitcode '137'" in ((r.stdout or "") + (r.stderr or ""))
+                for r in act_runs
+            )
             allows_prev_crash = (
                 prev_tests_count > 0
+                or has_prev_infra
                 or len(bug.dependency_patch) > 0
                 or len(bug.workflow_patch) > 0
             )
@@ -584,11 +590,13 @@ class PatchCollector:
 def set_test_config(
     normalize_non_code_patch: bool = True,
     strategies: Tuple[str] = (
-        # Structural strategies first: first match wins in check_runs()
+        # Structural & infra strategies first: first match wins in check_runs()
         "PIPELINE_CONFIG",
         "DEPENDENCY_CONFLICT",
+        "INFRA_FAILURE",
         "FAIL_PASS",
         "PRE_EXISTING",
+        "FLAKY_CANDIDATE",
     ),
 ):
     TestConfig.normalize_non_code_patch = normalize_non_code_patch
@@ -630,8 +638,10 @@ def collect_bugs(
     strategies: Tuple[str] = (
         "PIPELINE_CONFIG",
         "DEPENDENCY_CONFLICT",
+        "INFRA_FAILURE",
         "FAIL_PASS",
         "PRE_EXISTING",
+        "FLAKY_CANDIDATE",
     ),
     pull_requests: bool = False,
     filter_linked_to_pr: bool = None,

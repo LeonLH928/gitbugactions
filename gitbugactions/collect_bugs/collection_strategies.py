@@ -49,12 +49,27 @@ class CollectionStrategy(ABC):
         return patch is not None and len(patch) > 0
 
     @staticmethod
+    def _no_dep_or_workflow(bug_patch: BugPatch) -> bool:
+        return (
+            not CollectionStrategy._has_patch(getattr(bug_patch, "dependency_patch", None))
+            and not CollectionStrategy._has_patch(getattr(bug_patch, "workflow_patch", None))
+        )
+
+    @staticmethod
     def _is_pure_source(bug_patch: BugPatch) -> bool:
         return (
             CollectionStrategy._has_patch(getattr(bug_patch, "bug_patch", None))
-            and not CollectionStrategy._has_patch(getattr(bug_patch, "dependency_patch", None))
-            and not CollectionStrategy._has_patch(getattr(bug_patch, "workflow_patch", None))
+            and CollectionStrategy._no_dep_or_workflow(bug_patch)
         )
+
+    @staticmethod
+    def _has_infra_evidence(runs) -> bool:
+        for act_run in runs or []:
+            if act_run.return_code == 124 or "exitcode '137'" in (
+                (act_run.stdout or "") + (act_run.stderr or "")
+            ):
+                return True
+        return False
 
     @staticmethod
     def _no_build_crash(runs) -> bool:
@@ -266,6 +281,51 @@ class PreExistingFailureStrategy(CollectionStrategy):
     @property
     def name(self) -> str:
         return "PRE_EXISTING"
+
+
+class InfraFailureStrategy(CollectionStrategy):
+    """
+    Type D (Infra candidate): Empty dependency/workflow patches where act[0] hits
+    timeout (return_code == 124) or OOM (exitcode '137'), while act[1] passes cleanly.
+    """
+
+    def check(self, bug_patch: BugPatch) -> bool:
+        if not CollectionStrategy._no_dep_or_workflow(bug_patch):
+            return False
+        if not CollectionStrategy._has_infra_evidence(bug_patch.actions_runs[0]):
+            return False
+        return (
+            bug_patch.curr_commit_passed
+            and CollectionStrategy._no_build_crash(bug_patch.actions_runs[1])
+            and CollectionStrategy._number_of_tests(bug_patch.actions_runs[1]) > 0
+        )
+
+    @property
+    def name(self) -> str:
+        return "INFRA_FAILURE"
+
+
+class FlakyCandidateStrategy(CollectionStrategy):
+    """
+    Type D (Flaky candidate): Empty dependency/workflow patches where act[0] has
+    failing/erroring tests and act[1] passes cleanly, but FAIL_PASS did not match
+    (e.g., non-empty test_patch or unequal test counts). Strictly dropped in
+    organize_bugs unless Step 4 confirms flakiness or infra evidence.
+    """
+
+    def check(self, bug_patch: BugPatch) -> bool:
+        if not CollectionStrategy._no_dep_or_workflow(bug_patch):
+            return False
+        return (
+            bug_patch.prev_commit_failed
+            and bug_patch.curr_commit_passed
+            and CollectionStrategy._no_build_crash(bug_patch.actions_runs[1])
+            and CollectionStrategy._number_of_tests(bug_patch.actions_runs[1]) > 0
+        )
+
+    @property
+    def name(self) -> str:
+        return "FLAKY_CANDIDATE"
 
 
 class NormalPassStrategy(CollectionStrategy):
