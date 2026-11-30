@@ -1,14 +1,92 @@
-# GitBug-Actions
+# GitBug-Actions (CI-failure taxonomy fork)
 
-GitBug-Actions is a tool that builds bug-fix benchmarks by leveraging GitHub Actions.
-The tool mines GitHub repositories and navigates through their commits, locally executing GitHub Actions using [act](https://github.com/gitbugactions/act) in each commit considered.
-Finally, the tool checks if a bug-fix pattern was found by looking at the test results parsed from the GitHub Actions runs. 
-If a bug-fix is found, GitBug-Actions is able to export a Docker image with the reproducible environment for the bug-fix.
-The reproducible environment will preserve all the dependencies required to run the tests for the bug-fix, avoiding the degradation of the benchmark due to dependencies that become unavailable.
+This fork of [GitBug-Actions](https://github.com/gitbugactions/gitbugactions) mines GitHub repositories, replays their **native GitHub Actions test workflows** locally with [`act`](https://github.com/gitbugactions/act), and labels commits with a 5-type CI-failure taxonomy plus `PASS`:
 
-If you use GitBug-Actions, please cite:
+| Label | Meaning | Step 2 strategy |
+|---|---|---|
+| `TYPE_A` | Logic bug (source fix makes failing tests pass) | `FAIL_PASS` |
+| `TYPE_B` | Dependency conflict (build fails, dependency-only fix) | `DEPENDENCY_CONFLICT` |
+| `TYPE_C` | CI pipeline / workflow misconfiguration | `PIPELINE_CONFIG` |
+| `TYPE_D` | Flaky test or infra failure (timeout `124` / OOM `137`) | `INFRA_FAILURE`, `FLAKY_CANDIDATE` (+ any test strategy found flaky in Step 4) |
+| `TYPE_E` | Pre-existing failure left untouched by the commit | `PRE_EXISTING` |
+| `PASS` | Both commits pass cleanly | `NORMAL_PASS` |
 
-[GitBug-Actions: Building Reproducible Bug-Fix Benchmarks with GitHub Actions](http://arxiv.org/pdf/2310.15642) ([doi:10.1145/3639478.3640023](https://doi.org/10.1145/3639478.3640023))
+Each record also stores `incoming_diff` (`prev_commit~1 → prev_commit`) for leak-free Stage-1 prediction.
+
+## Infrastructure
+
+| Component | Purpose |
+|---|---|
+| **Docker** or **rootless Podman** (with Docker-compatible socket) | Runs CI jobs in containers; exported container diffs make bugs reproducible |
+| **[`act`](https://github.com/gitbugactions/act)** (gitbugactions fork of `nektos/act`) | Executes `.github/workflows` locally; must be on `$PATH` |
+| **Runner image** `gitbugactions:latest` | Auto-built on first run from `nunosaavedra/gitbug-actions:setup` (adds Node 20 + host UID/GID) |
+| **Python ≥ 3.12** + `uv` (or Poetry) | Pipeline scripts (`pygit2`, `PyGithub`, `docker`, `junitparser`, `unidiff`, ...) |
+| **GitHub token** (`GITHUB_ACCESS_TOKEN`, e.g. via `gh auth token`) | GitHub search/API and passed to `act` as `GITHUB_TOKEN` |
+
+Supported frameworks (11): Maven, Gradle, pytest, unittest, Go test, Jest, Mocha, Vitest, Cargo, .NET test, CMake/CTest across Python, Java, JavaScript, TypeScript, Go, Rust, C#, C++.
+
+### Install
+
+```bash
+# act (gitbugactions fork)
+git clone https://github.com/gitbugactions/act && cd act && make build
+export PATH="$PWD/dist/local:$PATH" && cd -
+
+# Python deps (scripts expect a local .venv)
+poetry config virtualenvs.in-project true && poetry install
+source .venv/bin/activate
+
+export GITHUB_ACCESS_TOKEN="$(gh auth token)"
+ulimit -n 65536    # recommended: many concurrent file handles during builds
+```
+
+## Pipeline (5 steps)
+
+1. **`collect_repos.py`**: searches GitHub, clones each repo, detects native test workflows, and runs up to 3 of them once with `act`. Repos where at least one workflow passes with >0 parsed tests are kept.
+2. **`collect_bugs.py`**: walks the most recent `max_commits` commits and resolves `curr`, `prev = curr~1`, `prev~1`. It splits the diff into `bug` / `test` / `dependency` / `workflow` / `non_code` patches, runs CI on `prev` (`act[0]`) and `curr` (`act[1]`), and assigns the first matching strategy.
+3. **`export_bugs.py`**: freezes the `curr_commit` container filesystem as a diff layer (reproducible environment).
+4. **`filter_bugs.py`**: re-executes `act[0]` and `act[1]` N times (default 5) inside the exported image. It records true non-determinism (`prev_flaky`), infra evidence, clean `act[1]` passes, and reproduced build failures, then outputs `non-flaky.json` / `flaky.json` / `fail.json`.
+5. **`organize_bugs.py`**: maps strategy + Step 4 verdict to `TYPE_A..E` / `PASS`, drops unsound records, and writes per-repo `.json` files plus `bugs/benchmark_manifest.json`.
+
+## How to run
+
+Full 8-language benchmark (20 repos/lang, 100 commits/repo, 5 verification runs):
+
+```bash
+N_WORKERS=4 MAX_REPOS_PER_LANG=20 MAX_COMMITS=100 N_EXECUTIONS=5 ./run_comprehensive_100.sh
+# output: data/experiments/benchmark_100/bugs/benchmark_manifest.json
+```
+
+Small batch for a single query:
+
+```bash
+./run_batch.sh b1 "language:python stars:100..2000 pushed:>2024-01-01" 30
+```
+
+Individual steps (use `--help` on any script for all options):
+
+```bash
+python collect_repos.py --query="language:go stars:100..2000" --out_path=out/repos --max_repos=5
+python collect_bugs.py  --data_path=out/repos --results_path=out/out_bugs --collect_passing_commits=True --max_commits=100
+python export_bugs.py   --dataset_path=out/out_bugs --output_folder_path=out/export
+python filter_bugs.py   --bugs_path=out/out_bugs --export_path=out/export --res_path=out/filter --n_executions=5 --offline=False
+python organize_bugs.py --collect_bugs_dir=out/out_bugs --export_bugs_dir=out/export --filter_bugs_dir=out/filter --output_dir=out
+```
+
+## Tests
+
+```bash
+PYTHONPATH=. pytest test/unit_tests test/filter_bugs test/utils     # fast unit tests
+PYTHONPATH=. pytest test -s                                         # incl. integration tests (needs act + Docker)
+```
+
+## Practical notes
+
+- **Disk:** dangling `act-*` volumes/containers are pruned automatically (`--enable_cleanup=True`). To clean up manually: `docker volume ls -q | grep '^act-' | xargs docker volume rm`.
+- **Cache:** act action caches live under `$ACT_CACHE_BASE` (default `/var/tmp/act-cache`).
+- **Memory:** each container is limited by `--memory_limit` (default `7g`). OOM kills (`exitcode '137'`) and timeouts (`124`) are treated as infra evidence for `TYPE_D`.
+
+## Citation
 
 ```
 @inproceedings{gitbugactions,
@@ -19,122 +97,6 @@ If you use GitBug-Actions, please cite:
  booktitle = {Proceedings of the ACM/IEEE 46th International Conference on Software Engineering: Companion Proceedings},
 }
 ```
-
-## Requirements
-
-### Act
-
-It is required to have [act](https://github.com/gitbugactions/act) installed and functional.
-At the moment, GitBug-Actions only works correctly with the modified version of `act` available [here](https://github.com/gitbugactions/act).
-Other versions will work but some issues may arise.
-
-To install this version:
-```
-git clone https://github.com/gitbugactions/act
-cd act
-make build
-```
-
-A binary file `dist/local/act` will be created. This binary file should be made available in the `$PATH` of the system:
-```
-export PATH="<REPLACE_WITH_PATH_TO_ACT>:$PATH"
-```
-
-### Python dependencies
-
-GitBug-Actions runs on Python3.12 and above.
-
-Ensure Poetry is [installed](https://python-poetry.org/docs/#installation).
-
-Then, to install the Python dependencies run:
-```
-poetry shell
-poetry install
-```
-
-## How to run
-
-Ensure the commands are executed inside the Poetry shell:
-
-```
-poetry shell
-```
-
-Set the environment variable `GITHUB_ACCESS_TOKEN` with your [GitHub access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens). The token is used to perform calls to GitHub's API.
-```
-export GITHUB_ACCESS_TOKEN="<YOUR_ACCESS_TOKEN>"
-```
-
-Use the `--help` command to obtain the list of options required to run each script.
-
-```
-python collect_repos.py --help
-python collect_bugs.py --help
-python export_bugs.py --help
-python filter_bugs.py --help
-```
-
-![Overview of GitBug-Actions](imgs/overview.png)
-
-The figure above provides an overview of the pipeline of GitBug-Actions.
-
-The scripts above should be executed in the same order shown on the figure. 
-`collect_bugs` will use the repositories found by `collect_repos` as input.
-`export_bugs` uses the bug-fixes found by `collect_bugs` as input.
-Finally, `filter_bugs` uses the bug-fixes found by `collect_bugs` and the containers exported by `export_bugs` as input.
-The output of `filter_bugs` is a file with a list of non-flaky bug-fixes able to be reproduced in the exported containers.
-
-## Tests
-
-To run the tests:
-
-```
-pytest test -s
-```
-
-## Practical Challenges
-
-While developing GitBug-Actions, we found some challenges of running CI builds at a large scale. 
-Here we enumerate these challenges and explain how we mitigate them and, in cases that was not possible, **how the user should handle them**.
-
-### Handling Commits without GitHub Actions
-
-One challenge in collecting bug-fix commit pairs by reproducing GitHub Actions is that GitHub Actions were only released in late 2019.
-Moreover, albeit being the most popular as of 2023, its adoption was not immediate.
-As a result the majority of commits found on GitHub do not have any associated workflows.
-
-To increase the number of supported commits by GitBug-Actions, it identifies the oldest locally reproducible GitHub Action for each project.
-Then, for commits not associated with GitHub Actions, GitBug-Actions uses these as an approximation of the intended configuration.
-
-### Disk Space Management
-
-Build execution has the potential to exhaust available disk space.
-To mitigate this, we restrict each build's allocation to a maximum of 3GiB. This restriction is handled by our version of [act](https://github.com/gitbugactions/act).
-
-However, users are advised to check disk usage frequently and remove dangling docker containers/images in case they occur. Additionally, users should take special attention to docker volumes which are not automatically removed by act, and can accumulate over time.
-
-Example of how to remove dangling containers and volumes created by act:
-```bash
-# Remove containers
-docker rm $(docker stop $(docker ps -a -q --filter ancestor=gitbugactions:latest --format="{{.ID}}"))
-# Remove volumes
-docker volume ls -q | grep '^act-' | xargs docker volume rm
-```
-
-### Concurrent File Access
-
-CI builds may initiate concurrent file access operations, a situation that can escalate to the point of surpassing the user-level open-file limit set by Linux.
-This is exarcebated when running multiple builds in parallel.
-To overcome this, we recommend setting the open-file limit for your user profile to a higher threshold than the default.
-
-To check the current limit for your user run `ulimit -Sn`.
-
-## Contributing
-
-Pull requests are welcome. For major changes, please open an issue first
-to discuss what you would like to change.
-
-Please make sure to update tests as appropriate.
 
 ## License
 
