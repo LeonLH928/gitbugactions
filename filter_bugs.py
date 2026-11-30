@@ -8,7 +8,7 @@ import time
 import traceback
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 import fire
 import pygit2
@@ -98,6 +98,70 @@ def equal_test_results(old_test_results: List[Dict], new_test_results: List[Test
     return True
 
 
+def _flatten_tests(run_list: Optional[List[ActTestsRun]]) -> List[TestCase]:
+    tests: List[TestCase] = []
+    for act_run in run_list or []:
+        if act_run and act_run.tests:
+            tests.extend(act_run.tests)
+    return tests
+
+
+def _flatten_baseline_tests(baseline_runs: Optional[List[Dict]]) -> List[Dict]:
+    tests: List[Dict] = []
+    for act_run in baseline_runs or []:
+        if act_run and act_run.get("tests"):
+            tests.extend(act_run["tests"])
+    return tests
+
+
+def _testcases_to_dicts(tests: List[TestCase]) -> List[Dict]:
+    serialized: List[Dict] = []
+    for test in tests:
+        results = [
+            {"result": res.__class__.__name__} for res in (test.result or [])
+        ]
+        if not results:
+            results.append({"result": "Passed"})
+        serialized.append(
+            {
+                "classname": test.classname,
+                "name": test.name,
+                "results": results,
+            }
+        )
+    return serialized
+
+
+def _is_nondeterministic(runs_group: List[Optional[List[ActTestsRun]]]) -> bool:
+    """True if at least two executions in runs_group disagree on parsed test outcomes."""
+    if len(runs_group) < 2:
+        return False
+    flattened = [_flatten_tests(r) for r in runs_group]
+    non_empty = [bool(t) for t in flattened]
+    if any(non_empty) and not all(non_empty):
+        return True
+    if not any(non_empty):
+        return False
+    first_dicts = _testcases_to_dicts(flattened[0])
+    return any(
+        not equal_test_results(first_dicts, tests) for tests in flattened[1:]
+    )
+
+
+def _run_failed(run_list: Optional[List[ActTestsRun]]) -> bool:
+    if not run_list:
+        return True
+    for run in run_list:
+        if (
+            run.failed
+            or run.return_code != 0
+            or len(run.failed_tests) > 0
+            or len(run.erroring_tests) > 0
+        ):
+            return True
+    return False
+
+
 def _has_infra_evidence(runs_group: List[Optional[List[ActTestsRun]]]) -> bool:
     for run_list in runs_group:
         for act_run in run_list or []:
@@ -111,16 +175,19 @@ def _has_infra_evidence(runs_group: List[Optional[List[ActTestsRun]]]) -> bool:
 def _is_clean_pass_run(run_list: Optional[List[ActTestsRun]]) -> bool:
     if not run_list:
         return False
-    run = run_list[0]
-    if run.failed or run.return_code != 0 or not run.tests:
-        return False
-    for t in run.tests:
-        if any(
-            res.__class__.__name__ in ("Failure", "Error")
-            for res in (t.result or [])
-        ):
+    total_tests = 0
+    for run in run_list:
+        if run.failed or run.return_code != 0:
             return False
-    return True
+        tests = run.tests or []
+        total_tests += len(tests)
+        for t in tests:
+            if any(
+                res.__class__.__name__ in ("Failure", "Error")
+                for res in (t.result or [])
+            ):
+                return False
+    return total_tests > 0
 
 
 def filter_bug(
@@ -187,54 +254,60 @@ def filter_bug(
             "DEPENDENCY_CONFLICT",
             "PIPELINE_CONFIG",
         )
+        is_infra_strategy = strategy == "INFRA_FAILURE"
 
         prev_infra_failure = _has_infra_evidence(previous_commit_runs)
         curr_infra_failure = _has_infra_evidence(current_commit_runs)
 
         curr_empty = all(
-            run is None or len(run) == 0 or run[0].tests is None or len(run[0].tests) == 0
-            for run in current_commit_runs
+            len(_flatten_tests(run)) == 0 for run in current_commit_runs
         )
         prev_empty = all(
-            run is None or len(run) == 0 or run[0].tests is None or len(run[0].tests) == 0
-            for run in previous_commit_runs
+            len(_flatten_tests(run)) == 0 for run in previous_commit_runs
         )
 
-        # Evaluate per-phase flakiness against Step 2 baselines
-        prev_flaky = False
+        # True flakiness: non-determinism across the N container executions
+        prev_flaky = (
+            False
+            if is_build_strategy
+            else _is_nondeterministic(previous_commit_runs)
+        )
+        curr_flaky = _is_nondeterministic(current_commit_runs)
+
+        # Reproducibility drift: deterministic in Step 4, but differs from Step 2 baseline
+        actions_runs = bug.get("actions_runs") or []
+        prev_baseline_tests = (
+            _flatten_baseline_tests(actions_runs[0])
+            if len(actions_runs) > 0 and actions_runs[0]
+            else []
+        )
+        prev_baseline_mismatch = False
         if (
             not is_build_strategy
-            and bug.get("actions_runs")
-            and len(bug["actions_runs"]) > 0
-            and bug["actions_runs"][0]
-            and bug["actions_runs"][0][0].get("tests")
+            and not is_infra_strategy
+            and prev_baseline_tests
         ):
-            if any(
-                run is None
-                or len(run) == 0
-                or not equal_test_results(
-                    bug["actions_runs"][0][0]["tests"], run[0].tests
-                )
+            prev_baseline_mismatch = any(
+                not equal_test_results(prev_baseline_tests, _flatten_tests(run))
                 for run in previous_commit_runs
-            ):
-                prev_flaky = True
+            )
 
-        curr_flaky = False
-        if (
-            bug.get("actions_runs")
-            and len(bug["actions_runs"]) > 1
-            and bug["actions_runs"][1]
-            and bug["actions_runs"][1][0].get("tests")
-        ):
-            if any(
-                run is None
-                or len(run) == 0
-                or not equal_test_results(
-                    bug["actions_runs"][1][0]["tests"], run[0].tests
-                )
+        curr_baseline_tests = (
+            _flatten_baseline_tests(actions_runs[1])
+            if len(actions_runs) > 1 and actions_runs[1]
+            else []
+        )
+        curr_baseline_mismatch = False
+        if curr_baseline_tests:
+            curr_baseline_mismatch = any(
+                not equal_test_results(curr_baseline_tests, _flatten_tests(run))
                 for run in current_commit_runs
-            ):
-                curr_flaky = True
+            )
+
+        prev_build_reproduced = (not is_build_strategy) or (
+            bool(previous_commit_runs)
+            and all(_run_failed(run) for run in previous_commit_runs)
+        )
 
         curr_clean_pass = (
             not curr_flaky
@@ -246,9 +319,12 @@ def filter_bug(
         bug["prev_flaky"] = prev_flaky
         bug["prev_infra_failure"] = prev_infra_failure
         bug["curr_clean_pass"] = curr_clean_pass
+        bug["prev_build_reproduced"] = prev_build_reproduced
 
         # It is a fail if current commit runs had no tests, or (for test-based strategies) if previous had no tests
-        if curr_empty or (not is_build_strategy and prev_empty):
+        if curr_empty or (
+            not is_build_strategy and not is_infra_strategy and prev_empty
+        ):
             return "FAIL"
 
         if prev_infra_failure or curr_infra_failure:
@@ -256,7 +332,14 @@ def filter_bug(
 
         if prev_flaky or curr_flaky:
             return "FLAKY"
-        # It is non-flaky if not empty and all runs are deterministic
+
+        if is_build_strategy and (not prev_build_reproduced or not curr_clean_pass):
+            return "FAIL"
+
+        if prev_baseline_mismatch or curr_baseline_mismatch:
+            return "FAIL"
+
+        # It is non-flaky if reproducible and all runs are deterministic
         return "NON-FLAKY"
     finally:
         # delete_repo_clone(repo_clone)
@@ -287,7 +370,6 @@ def filter_bugs(
         use_default_actions (bool, optional): Whether to use and collect default GitHub actions from repositories. Defaults to False.
     """
     ActCacheDirManager.init_act_cache_dirs(n_dirs=n_workers)
-    executor = ThreadPoolExecutor(max_workers=n_workers)
 
     logging.basicConfig(
         level=logging.INFO,
@@ -402,6 +484,7 @@ def filter_bugs(
                     "prev_flaky": bool(bug.get("prev_flaky", False)),
                     "prev_infra_failure": bool(bug.get("prev_infra_failure", False)),
                     "curr_clean_pass": bool(bug.get("curr_clean_pass", False)),
+                    "prev_build_reproduced": bool(bug.get("prev_build_reproduced", True)),
                 }
                 if status == "NON-FLAKY":
                     with open(os.path.join(res_path, "non-flaky.json"), "a") as f:
