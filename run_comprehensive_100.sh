@@ -100,7 +100,7 @@ python collect_bugs.py \
     --collect_passing_commits=True \
     --cap_normal_pass=False \
     --max_commits="$MAX_COMMITS" \
-    --strategies='("PIPELINE_CONFIG","DEPENDENCY_CONFLICT","INFRA_FAILURE","FAIL_PASS","PRE_EXISTING","FLAKY_CANDIDATE","NORMAL_PASS")' \
+    --strategies='("PIPELINE_CONFIG","DEPENDENCY_CONFLICT","FAIL_PASS","PRE_EXISTING","FLAKY_CANDIDATE","NORMAL_PASS")' \
     2>&1 | tee "$LOG_DIR/step2_collect_bugs.log"
 cleanup_act_volumes
 

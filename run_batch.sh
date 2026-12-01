@@ -9,7 +9,7 @@ mkdir -p "$B"
 [ -d "$B/repos" ] && [ -n "$(ls -A "$B/repos" 2>/dev/null)" ] || python collect_repos.py --query="$Q" --out_path="$B/repos" --n_workers=1
 python collect_bugs.py --data_path="$B/repos" --results_path="$B/out_bugs" --n_workers=1 \
   --collect_passing_commits=True --max_commits="$MC" \
-  --strategies='("PIPELINE_CONFIG","DEPENDENCY_CONFLICT","INFRA_FAILURE","FAIL_PASS","PRE_EXISTING","FLAKY_CANDIDATE","NORMAL_PASS")'
+  --strategies='("PIPELINE_CONFIG","DEPENDENCY_CONFLICT","FAIL_PASS","PRE_EXISTING","FLAKY_CANDIDATE","NORMAL_PASS")'
 python export_bugs.py --dataset_path="$B/out_bugs" --output_folder_path="$B/export"
 python filter_bugs.py --bugs_path="$B/out_bugs" --export_path="$B/export" --res_path="$B/filter" --n_executions=2 --offline=False
 python organize_bugs.py --collect_bugs_dir="$B/out_bugs" --export_bugs_dir="$B/export" --filter_bugs_dir="$B/filter" --output_dir="$B"
