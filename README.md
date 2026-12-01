@@ -12,16 +12,21 @@ This fork of [GitBug-Actions](https://github.com/gitbugactions/gitbugactions) mi
 | `PASS` | Both commits pass cleanly | `NORMAL_PASS` |
 
 Each record also stores `incoming_diff` (`prev_commit~1 → prev_commit`) for leak-free Stage-1 prediction.
+## AWS Infrastructure for Data Collecttion
+![AWS Data Architecture Diagram](aws_data_architecture.png)
+POCs:
+1. Run 5-step execution against a valid repo (ezylang/EvalEx) with max_commits=3 to verify if Docker-in-Docker parses num_tests > 0, uploads to S3 Bronze, and measure cold-start time (pulling ~53GB gitbugactions:latest in step 1 before real CI executions), Peak RAM, and disk usage.
+2. Verify that Spot instances recover cleanly when reclaimed mid-run (Batch retries + idempotent S3 overwrite), plus checks parallel GitHub/Docker Hub rate limits across 8 languages, scale-to-zero, and $/repo cost.
 
 ## Infrastructure
 
-| Component | Purpose |
-|---|---|
-| **Docker** or **rootless Podman** (with Docker-compatible socket) | Runs CI jobs in containers; exported container diffs make bugs reproducible |
-| **[`act`](https://github.com/gitbugactions/act)** (gitbugactions fork of `nektos/act`) | Executes `.github/workflows` locally; must be on `$PATH` |
-| **Runner image** `gitbugactions:latest` | Auto-built on first run from `nunosaavedra/gitbug-actions:setup` (adds Node 20 + host UID/GID) |
-| **Python ≥ 3.12** + `uv` (or Poetry) | Pipeline scripts (`pygit2`, `PyGithub`, `docker`, `junitparser`, `unidiff`, ...) |
-| **GitHub token** (`GITHUB_ACCESS_TOKEN`, e.g. via `gh auth token`) | GitHub search/API and passed to `act` as `GITHUB_TOKEN` |
+| Component                                                                              | Purpose                                                                                        |
+| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| **Docker** or **rootless Podman** (with Docker-compatible socket)                      | Runs CI jobs in containers; exported container diffs make bugs reproducible                    |
+| **[`act`](https://github.com/gitbugactions/act)** (gitbugactions fork of `nektos/act`) | Executes `.github/workflows` locally; must be on `$PATH`                                       |
+| **Runner image** `gitbugactions:latest`                                                | Auto-built on first run from `nunosaavedra/gitbug-actions:setup` (adds Node 20 + host UID/GID) |
+| **Python ≥ 3.12** + `uv` (or Poetry)                                                   | Pipeline scripts (`pygit2`, `PyGithub`, `docker`, `junitparser`, `unidiff`, ...)               |
+| **GitHub token** (`GITHUB_ACCESS_TOKEN`, e.g. via `gh auth token`)                     | GitHub search/API and passed to `act` as `GITHUB_TOKEN`                                        |
 
 Supported frameworks (11): Maven, Gradle, pytest, unittest, Go test, Jest, Mocha, Vitest, Cargo, .NET test, CMake/CTest across Python, Java, JavaScript, TypeScript, Go, Rust, C#, C++.
 
