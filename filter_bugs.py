@@ -254,7 +254,7 @@ def filter_bug(
             "DEPENDENCY_CONFLICT",
             "PIPELINE_CONFIG",
         )
-        is_infra_strategy = strategy == "INFRA_FAILURE"
+        # is_infra_strategy = strategy == "INFRA_FAILURE"
 
         prev_infra_failure = _has_infra_evidence(previous_commit_runs)
         curr_infra_failure = _has_infra_evidence(current_commit_runs)
@@ -282,11 +282,7 @@ def filter_bug(
             else []
         )
         prev_baseline_mismatch = False
-        if (
-            not is_build_strategy
-            and not is_infra_strategy
-            and prev_baseline_tests
-        ):
+        if not is_build_strategy and prev_baseline_tests:
             prev_baseline_mismatch = any(
                 not equal_test_results(prev_baseline_tests, _flatten_tests(run))
                 for run in previous_commit_runs
@@ -322,9 +318,7 @@ def filter_bug(
         bug["prev_build_reproduced"] = prev_build_reproduced
 
         # It is a fail if current commit runs had no tests, or (for test-based strategies) if previous had no tests
-        if curr_empty or (
-            not is_build_strategy and not is_infra_strategy and prev_empty
-        ):
+        if curr_empty or (not is_build_strategy and prev_empty):
             return "FAIL"
 
         if prev_infra_failure or curr_infra_failure:

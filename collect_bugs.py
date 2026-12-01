@@ -178,14 +178,8 @@ class PatchCollector:
             if act_runs is None:
                 return test_patch_runs
             prev_tests_count = sum(len(r.tests) for r in act_runs)
-            has_prev_infra = any(
-                r.return_code == 124
-                or "exitcode '137'" in ((r.stdout or "") + (r.stderr or ""))
-                for r in act_runs
-            )
             allows_prev_crash = (
                 prev_tests_count > 0
-                or has_prev_infra
                 or len(bug.dependency_patch) > 0
                 or len(bug.workflow_patch) > 0
             )
@@ -593,7 +587,6 @@ def set_test_config(
         # Structural & infra strategies first: first match wins in check_runs()
         "PIPELINE_CONFIG",
         "DEPENDENCY_CONFLICT",
-        "INFRA_FAILURE",
         "FAIL_PASS",
         "PRE_EXISTING",
         "FLAKY_CANDIDATE",

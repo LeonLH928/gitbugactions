@@ -310,7 +310,7 @@ class FlakyCandidateStrategy(CollectionStrategy):
     Type D (Flaky candidate): Empty dependency/workflow patches where act[0] has
     failing/erroring tests and act[1] passes cleanly, but FAIL_PASS did not match
     (e.g., non-empty test_patch or unequal test counts). Strictly dropped in
-    organize_bugs unless Step 4 confirms flakiness or infra evidence.
+    organize_bugs unless Step 4 confirms flakiness.
     """
 
     def check(self, bug_patch: BugPatch) -> bool:
