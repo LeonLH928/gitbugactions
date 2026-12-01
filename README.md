@@ -13,7 +13,8 @@ This fork of [GitBug-Actions](https://github.com/gitbugactions/gitbugactions) mi
 
 Each record also stores `incoming_diff` (`prev_commit~1 → prev_commit`) for leak-free Stage-1 prediction.
 ## AWS Infrastructure for Data Collecttion
-![AWS Data Architecture Diagram](aws_data_architecture.png)
+![AWS Data Architecture Diagram](assets/aws_data_architecture.png)
+
 POCs:
 1. Run 5-step execution against a valid repo (ezylang/EvalEx) with max_commits=3 to verify if Docker-in-Docker parses num_tests > 0, uploads to S3 Bronze, and measure cold-start time (pulling ~53GB gitbugactions:latest in step 1 before real CI executions), Peak RAM, and disk usage.
 2. Verify that Spot instances recover cleanly when reclaimed mid-run (Batch retries + idempotent S3 overwrite), plus checks parallel GitHub/Docker Hub rate limits across 8 languages, scale-to-zero, and $/repo cost.
