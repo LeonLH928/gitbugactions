@@ -7,7 +7,7 @@ This fork of [GitBug-Actions](https://github.com/gitbugactions/gitbugactions) mi
 | `TYPE_A` | Logic bug (source fix makes failing tests pass) | `FAIL_PASS` |
 | `TYPE_B` | Dependency conflict (build fails, dependency-only fix) | `DEPENDENCY_CONFLICT` |
 | `TYPE_C` | CI pipeline / workflow misconfiguration | `PIPELINE_CONFIG` |
-| `TYPE_D` | Flaky test or infra failure (timeout `124` / OOM `137`) | `INFRA_FAILURE`, `FLAKY_CANDIDATE` (+ any test strategy found flaky in Step 4) |
+| `TYPE_D` | Flaky test (non-deterministic pass/fail across runs) | `FLAKY_CANDIDATE` (+ any test strategy found flaky in Step 4) |
 | `TYPE_E` | Pre-existing failure left untouched by the commit | `PRE_EXISTING` |
 | `PASS` | Both commits pass cleanly | `NORMAL_PASS` |
 
@@ -16,8 +16,26 @@ Each record also stores `incoming_diff` (`prev_commit~1 → prev_commit`) for le
 ![AWS Data Architecture Diagram](assets/aws_data_architecture.png)
 
 POCs:
-1. Run 5-step execution against a valid repo (ezylang/EvalEx) with max_commits=3 to verify if Docker-in-Docker parses num_tests > 0, uploads to S3 Bronze, and measure cold-start time (pulling ~53GB gitbugactions:latest in step 1 before real CI executions), Peak RAM, and disk usage.
-2. Verify that Spot instances recover cleanly when reclaimed mid-run (Batch retries + idempotent S3 overwrite), plus checks parallel GitHub/Docker Hub rate limits across 8 languages, scale-to-zero, and $/repo cost.
+1. **Gate 1 (DinD & Telemetry):** Run 5-step execution against a valid repo (`ezylang/EvalEx`) with `max_commits=3` to verify if Docker-in-Docker parses `num_tests > 0`, uploads to S3 Bronze, and measure cold-start time (pulling ~53GB `gitbugactions:latest` in step 1 before real CI executions), Peak RAM, and disk usage.
+
+| Metric | Observed Value |
+| --- | --- |
+| Cold-start (`gitbugactions:latest` pull/build) | `534.8s` (~8.9 min) |
+| Step 1 (`collect_repos.py` + `act`) | `134.2s` (`1,316` tests parsed, `SUCCESS`) |
+| Step 2 (`collect_bugs.py`, 2 workers) | `257.1s` (`3/3` commits accepted, `NORMAL_PASS`) |
+| S3 Bronze upload | `3.7 MiB` (`bronze/repo=ezylang-EvalEx/ezylang-EvalEx.json`) |
+| Peak Host RAM Used | `6,388 MB` (~6.2 GiB / 32 GiB) |
+| Disk Usage (`/var/tmp` EBS) | `57G / 150G` (`38%`) |
+
+2. **Gate 2 (Spot Chaos & Scale):** Verify that Spot instances recover cleanly when reclaimed mid-run (Batch retries + idempotent S3 overwrite), plus checks parallel GitHub/Docker Hub rate limits across 8 languages, scale-to-zero, and `$/repo` cost.
+
+| Metric | Observed Value |
+| --- | --- |
+| Array execution (`poc-gate2-8lang`, 8 repos, `max_commits=3`) | `7/8` `SUCCEEDED`, `1/8` `FAILED` (`AutoMapper/AutoMapper`: GitHub Search API `422`) |
+| Step Functions & SNS alerting | Verified (`States.TaskFailed` routed to `NotifyFailure` SNS topic) |
+| S3 Bronze uploads | `ezylang-EvalEx.json` (`3.7 MiB`), `tidwall-gjson.json` (`233.6 KiB`); 5 repos had 0 detected native test workflows |
+| Spot pricing (`ap-southeast-1`, Linux/UNIX) | `$0.1835–$0.2419/hr` (`m5.2xlarge` 1b: `$0.1835`, `m6a.2xlarge` 1a: `$0.1926`, `m6a.2xlarge` 1c: `$0.2228`, `m5a.2xlarge` 1c: `$0.2419`) |
+| Spot chaos note | Reclaim simulation skipped (EC2 tag filter didn't match managed Spot instances; switch to `instance-lifecycle=spot`) |
 
 ## Infrastructure
 
@@ -90,8 +108,8 @@ PYTHONPATH=. pytest test -s                                         # incl. inte
 
 - **Disk:** dangling `act-*` volumes/containers are pruned automatically (`--enable_cleanup=True`). To clean up manually: `docker volume ls -q | grep '^act-' | xargs docker volume rm`.
 - **Cache:** act action caches live under `$ACT_CACHE_BASE` (default `/var/tmp/act-cache`).
-- **Memory:** each container is limited by `--memory_limit` (default `7g`). OOM kills (`exitcode '137'`) and timeouts (`124`) are treated as infra evidence for `TYPE_D`.
-
+- **Memory:** each container is limited by `--memory_limit` (default `7g`). OOM kills (`exitcode '137'`) and timeouts (`124`) are filtered out as infra noise rather than labeled `TYPE_D`.
+- 
 ## Citation
 
 ```
