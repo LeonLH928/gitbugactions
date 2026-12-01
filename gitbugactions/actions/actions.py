@@ -245,7 +245,7 @@ class Act:
     __ACT_PATH = "act"
     __ACT_CHECK = False
     __IMAGE_SETUP = False
-    __FLAGS = f"--pull=false --no-cache-server --concurrent-jobs 1"
+    __FLAGS = f"--pull=false --no-cache-server"
     __SETUP_LOCK = threading.Lock()
     __MEMORY_LIMIT = "7g"
     # Default base image to build the runner image from if none specified
@@ -305,7 +305,11 @@ class Act:
             client = DockerClient.getInstance()
             if Act.__IMAGE_SETUP:
                 return
-            elif any(runner_image in tag or tag.endswith(runner_image) for img in client.images.list() for tag in img.tags):
+            elif any(
+                tag in (runner_image, f"localhost/{runner_image}", f"docker.io/library/{runner_image}")
+                for img in client.images.list()
+                for tag in img.tags
+            ):
                 Act.__IMAGE_SETUP = True
                 return
             elif runner_image != Act.__DEFAULT_IMAGE:
@@ -385,12 +389,14 @@ class Act:
 
         # Under rootless podman, act chowns repo_path to container user (mapped to subuids on host).
         # Restore host user ownership so host python can read test reports and delete temp files cleanly.
-        subprocess.run(
-            ["podman", "unshare", "chown", "-R", "0:0", repo_path],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        # Line ~388 in run_act():
+        if shutil.which("podman"):
+            subprocess.run(
+                ["podman", "unshare", "chown", "-R", "0:0", repo_path],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
 
         stdout = run.stdout.decode("utf-8")
         stderr = run.stderr.decode("utf-8")
@@ -476,9 +482,9 @@ class Act:
 
         if self.fail_strategy.failed(tests_run):
             tests_run.failed = True
-            logging.debug(f"RETURN CODE: {run.returncode}")
-            logging.debug(f"STDOUT: {stdout}")
-            logging.debug(f"STDERR: {stderr}")
+            logging.error(f"ACT RETURN CODE: {run.returncode}")
+            logging.error(f"ACT STDOUT: {stdout[-2000:]}")
+            logging.error(f"ACT STDERR: {stderr[-2000:]}")
 
         updated_tokens = set()
         if GithubToken.has_tokens():
@@ -617,12 +623,13 @@ class GitHubActions:
             try:
                 os.remove(workflow.path)
             except PermissionError:
-                subprocess.run(
-                    ["podman", "unshare", "rm", "-f", workflow.path],
-                    check=False,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+                if shutil.which("podman"):
+                    subprocess.run(
+                        ["podman", "unshare", "rm", "-f", workflow.path],
+                        check=False,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
 
     def remove_workflow(self, rem_workflow):
         for i, workflow in enumerate(self.test_workflows):
