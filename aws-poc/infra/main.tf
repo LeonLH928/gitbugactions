@@ -222,13 +222,13 @@ resource "aws_iam_role_policy" "batch_job_s3" {
     Statement = [
       {
         Effect   = "Allow"
-        Action   = ["s3:PutObject"]
-        Resource = ["${aws_s3_bucket.data.arn}/bronze/*"]
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["s3:GetObject"]
-        Resource = ["${aws_s3_bucket.data.arn}/manifests/*"]
+        Action   = ["s3:PutObject", "s3:GetObject"]
+        Resource = [
+          "${aws_s3_bucket.data.arn}/bronze/*",
+          "${aws_s3_bucket.data.arn}/silver/*",
+          "${aws_s3_bucket.data.arn}/gold/*",
+          "${aws_s3_bucket.data.arn}/manifests/*"
+        ]
       }
     ]
   })
@@ -276,7 +276,7 @@ resource "aws_batch_compute_environment" "spot" {
     type                = "SPOT"
     allocation_strategy = "SPOT_CAPACITY_OPTIMIZED"
     min_vcpus           = 0
-    max_vcpus           = 32
+    max_vcpus           = 64
     instance_type       = ["m6i.2xlarge", "m6a.2xlarge", "m5.2xlarge", "m5a.2xlarge"]
     instance_role       = aws_iam_instance_profile.ecs_instance.arn
     subnets             = aws_subnet.public[*].id
@@ -314,7 +314,7 @@ resource "aws_batch_job_definition" "worker" {
   }
 
   timeout {
-    attempt_duration_seconds = 10800
+    attempt_duration_seconds = 86400
   }
 
   container_properties = jsonencode({

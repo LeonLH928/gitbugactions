@@ -75,6 +75,16 @@ resource "aws_sfn_state_machine" "pipeline" {
           ResultPath  = "$.error"
           Next        = "NotifyFailure"
         }]
+        Next = "NotifySuccess"
+      }
+      NotifySuccess = {
+        Type     = "Task"
+        Resource = "arn:aws:states:::sns:publish"
+        Parameters = {
+          TopicArn  = aws_sns_topic.alerts.arn
+          Subject   = "GitBug-Actions Batch Pipeline Succeeded"
+          "Message.$" = "States.Format('Batch job {} completed successfully.', $.job_name)"
+        }
         End = true
       }
       NotifyFailure = {
