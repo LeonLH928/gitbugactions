@@ -1,0 +1,10 @@
+[
+  "psf/requests",
+  "ezylang/EvalEx",
+  "expressjs/express",
+  "colinhacks/zod",
+  "tidwall/expr",
+  "serde-rs/json",
+  "AutoMapper/AutoMapper",
+  "nlohmann/json"
+]
