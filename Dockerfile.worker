@@ -1,0 +1,32 @@
+# Stage 1: Build the tiny `act` binary (~25 MB)
+FROM golang:1.22-bookworm AS act-builder
+RUN git clone --depth 1 https://github.com/gitbugactions/act.git /src/act \
+    && cd /src/act \
+    && make build
+
+# Stage 2: Your actual worker image
+FROM python:3.12-slim
+
+# System deps: git, docker CLI (talks to host /var/run/docker.sock), curl, unzip
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git curl unzip ca-certificates docker-cli \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install AWS CLI v2
+RUN curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "/tmp/awscliv2.zip" \
+    && unzip -q /tmp/awscliv2.zip -d /tmp \
+    && /tmp/aws/install \
+    && rm -rf /tmp/aws /tmp/awscliv2.zip
+
+# Copy the gitbugactions fork of `act` binary from your local build (or build it in a Go stage)
+COPY --from=act-builder --chmod=755 /src/act/dist/local/act /usr/local/bin/act
+
+WORKDIR /app
+COPY pyproject.toml poetry.lock* ./
+
+# Install Poetry and project dependencies globally in the container
+RUN pip install --no-cache-dir poetry \
+    && poetry config virtualenvs.create false \
+    && poetry install --no-interaction --no-ansi --only main --no-root
+
+COPY . .

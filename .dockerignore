@@ -1,0 +1,7 @@
+.git
+.venv
+data/
+out/
+aws-poc/
+__pycache__/
+*.pyc
