@@ -12,7 +12,18 @@ This fork of [GitBug-Actions](https://github.com/gitbugactions/gitbugactions) mi
 | `PASS` | Both commits pass cleanly | `NORMAL_PASS` |
 
 Each record also stores `incoming_diff` (`prev_commit~1 → prev_commit`) for leak-free Stage-1 prediction.
-## AWS Infrastructure for Data Collecttion
+
+## AWS Infrastructure for Data Collection
+
+### The Problem
+
+Running this pipeline locally (8 cores, 8 GB RAM) does not scale: even **8 repos × 10 commits** takes nearly a full day due to the ~53 GB multi-language `act` runner image, memory caps (`7g` per container), and I/O bottlenecks—making **100+ repos × 100 commits** impractical on a single machine.
+
+### The Cloud-Native Batch Data Pipeline Solution
+
+* **Horizontal Compute:** AWS Batch array jobs fan out repos in parallel across `2xlarge` EC2 Spot instances (up to 64 vCPUs, outbound-only SG, free S3 Gateway Endpoint, SSM Parameter Store for secrets, scale-to-zero), compressing days of local runtime into hours at low cost.
+* **Multi-Phase Pipeline:** Step Functions orchestrates **Phase A** (repo discovery into **S3 Silver**), **Phase B** (isolated per-repo mining and 5× CI verification into **S3 Bronze** raw outputs and **S3 Gold** per-repo results), and **Phase C** (a lightweight local Python merge into a unified `benchmark_manifest.json`), backed by **CloudWatch Logs/Alarms + SNS** for failure, OOM/disk, and completion alerts.
+
 ![AWS Data Architecture Diagram](assets/aws_data_architecture.png)
 
 POCs:
