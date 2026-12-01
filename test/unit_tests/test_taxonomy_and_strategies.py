@@ -332,10 +332,10 @@ def test_determine_failure_type():
     assert determine_failure_type("FAIL", "PIPELINE_CONFIG", curr_clean_pass=False) is None
     assert determine_failure_type("FAIL", "PIPELINE_CONFIG", prev_build_reproduced=False) is None
     assert determine_failure_type("FAIL", "UNKNOWN") is None
-    assert determine_failure_type("FAIL", "UNKNOWN", prev_infra_failure=True, curr_clean_pass=True) == "TYPE_D"
+    assert determine_failure_type("FAIL", "UNKNOWN", prev_infra_failure=True, curr_clean_pass=True) is None
     assert determine_failure_type("FAIL", "UNKNOWN", prev_infra_failure=True, curr_clean_pass=False) is None
     assert determine_failure_type("FAIL", "UNKNOWN", prev_infra_failure=False, curr_clean_pass=True) is None
-    assert determine_failure_type("NON-FLAKY", "INFRA_FAILURE", prev_infra_failure=True, curr_clean_pass=True) == "TYPE_D"
+    assert determine_failure_type("NON-FLAKY", "INFRA_FAILURE", prev_infra_failure=True, curr_clean_pass=True) is None
     assert determine_failure_type("NON-FLAKY", "INFRA_FAILURE", prev_infra_failure=True, curr_clean_pass=False) is None
     assert determine_failure_type("NON-FLAKY", "FLAKY_CANDIDATE", prev_flaky=False, curr_clean_pass=True) is None
     assert determine_failure_type("FLAKY", "FLAKY_CANDIDATE", prev_flaky=True, curr_clean_pass=True) == "TYPE_D"
@@ -476,7 +476,7 @@ def test_organize_bugs_type_d_exclusivity_and_step4_infra():
         assert "sha_flaky_pure" in saved and saved["sha_flaky_pure"]["failure_type"] == "TYPE_D"
         assert "sha_flaky_curr_dirty" not in saved
         assert "sha_flaky_dep" not in saved
-        assert "sha_step4_infra" in saved and saved["sha_step4_infra"]["failure_type"] == "TYPE_D"
+        assert "sha_step4_infra" not in saved
         assert "sha_curr_infra" not in saved
         assert "sha_pass_noncode" in saved and saved["sha_pass_noncode"]["failure_type"] == "PASS"
 

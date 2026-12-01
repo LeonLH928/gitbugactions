@@ -6,8 +6,8 @@ def test_unsound_fail_is_not_type_d():
     assert determine_failure_type("FAIL", "FAIL_PASS_BUILD") is None
 
 
-def test_infra_fail_is_type_d():
-    assert determine_failure_type("FAIL", "FAIL_PASS", prev_infra_failure=True, curr_clean_pass=True) == "TYPE_D"
+def test_infra_fail_is_discarded():
+    assert determine_failure_type("FAIL", "FAIL_PASS", prev_infra_failure=True, curr_clean_pass=True) is None
     assert determine_failure_type("FAIL", "FAIL_PASS", prev_infra_failure=True, curr_clean_pass=False) is None
 
 
