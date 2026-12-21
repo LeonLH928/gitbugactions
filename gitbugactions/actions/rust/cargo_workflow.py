@@ -43,7 +43,7 @@ class CargoWorkflow(GitHubWorkflow):
                         i,
                         {
                             "name": "Install cargo2junit",
-                            "run": "cargo install cargo2junit",
+                            "run": 'export PATH="$HOME/.cargo/bin:/root/.cargo/bin:$PATH"; command -v cargo2junit >/dev/null 2>&1 || cargo install cargo2junit --locked; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"',
                         },
                     )
                     # Cache dependencies to speed up builds
@@ -87,7 +87,11 @@ class CargoWorkflow(GitHubWorkflow):
 
                             # Ensure the command pipes to cargo2junit and writes to results.xml
                             if "cargo2junit" not in step["run"]:
-                                step["run"] += " | cargo2junit > results.xml"
+                                step["run"] = (
+                                    'export PATH="$HOME/.cargo/bin:/root/.cargo/bin:$PATH"\n'
+                                    + step["run"]
+                                    + " | cargo2junit > results.xml"
+                                )
 
     def get_test_results(self, repo_path) -> List[TestCase]:
         parser = JUnitXMLParser()
