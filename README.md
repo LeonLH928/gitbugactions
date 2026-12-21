@@ -29,14 +29,14 @@ Running this pipeline locally (8 cores, 8 GB RAM) does not scale: even **8 repos
 POCs:
 1. **Gate 1 (DinD & Telemetry):** Run 5-step execution against a valid repo (`ezylang/EvalEx`) with `max_commits=3` to verify if Docker-in-Docker parses `num_tests > 0`, uploads to S3 Bronze, and measure cold-start time (pulling ~53GB `gitbugactions:latest` in step 1 before real CI executions), Peak RAM, and disk usage.
 
-| Metric | Observed Value |
-| --- | --- |
-| Cold-start (`gitbugactions:latest` pull/build) | `534.8s` (~8.9 min) |
-| Step 1 (`collect_repos.py` + `act`) | `134.2s` (`1,316` tests parsed, `SUCCESS`) |
-| Step 2 (`collect_bugs.py`, 2 workers) | `257.1s` (`3/3` commits accepted, `NORMAL_PASS`) |
-| S3 Bronze upload | `3.7 MiB` (`bronze/repo=ezylang-EvalEx/ezylang-EvalEx.json`) |
-| Peak Host RAM Used | `6,388 MB` (~6.2 GiB / 32 GiB) |
-| Disk Usage (`/var/tmp` EBS) | `57G / 150G` (`38%`) |
+| Metric                                         | Observed Value                                               |
+| ---------------------------------------------- | ------------------------------------------------------------ |
+| Cold-start (`gitbugactions:latest` pull/build) | `534.8s` (~8.9 min)                                          |
+| Step 1 (`collect_repos.py` + `act`)            | `134.2s` (`1,316` tests parsed, `SUCCESS`)                   |
+| Step 2 (`collect_bugs.py`, 2 workers)          | `257.1s` (`3/3` commits accepted, `NORMAL_PASS`)             |
+| S3 Bronze upload                               | `3.7 MiB` (`bronze/repo=ezylang-EvalEx/ezylang-EvalEx.json`) |
+| Peak Host RAM Used                             | `6,388 MB` (~6.2 GiB / 32 GiB)                               |
+| Disk Usage (`/var/tmp` EBS)                    | `57G / 150G` (`38%`)                                         |
 
 2. **Gate 2 (Spot Chaos & Scale):** Verify that Spot instances recover cleanly when reclaimed mid-run (Batch retries + idempotent S3 overwrite), plus checks parallel GitHub/Docker Hub rate limits across 8 languages, scale-to-zero, and `$/repo` cost.
 
