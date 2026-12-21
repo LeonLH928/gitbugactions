@@ -83,7 +83,7 @@ resource "aws_sfn_state_machine" "pipeline" {
         Parameters = {
           TopicArn  = aws_sns_topic.alerts.arn
           Subject   = "GitBug-Actions Batch Pipeline Succeeded"
-          "Message.$" = "States.Format('Batch job {} completed successfully.', $.job_name)"
+          "Message.$" = "States.Format('Batch job {} completed successfully.', $.JobName)"
         }
         End = true
       }

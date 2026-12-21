@@ -1,8 +1,8 @@
 locals {
-  batch_ecs_cluster_name = element(split("/", aws_batch_compute_environment.spot.ecs_cluster_arn), 1)
+  batch_ecs_cluster_name = element(split("/", aws_batch_compute_environment.ondemand.ecs_cluster_arn), 1)
 }
 
-# 1. Alert if Spot fleet CPU is over-saturated (>95% for 10 min)
+# 1. Alert if On-Demand fleet CPU is over-saturated (>95% for 10 min)
 resource "aws_cloudwatch_metric_alarm" "cpu_high" {
   alarm_name          = "${var.project_name}-cpu-high"
   comparison_operator = "GreaterThanThreshold"
@@ -13,7 +13,7 @@ resource "aws_cloudwatch_metric_alarm" "cpu_high" {
   statistic           = "Average"
   threshold           = 95
   treat_missing_data  = "notBreaching"
-  alarm_description   = "Batch Spot fleet CPU > 95% for 10m (risk of act timeouts)"
+  alarm_description   = "Batch On-Demand fleet CPU > 95% for 10m (risk of act timeouts)"
   alarm_actions       = [aws_sns_topic.alerts.arn]
 
   dimensions = {
@@ -21,7 +21,7 @@ resource "aws_cloudwatch_metric_alarm" "cpu_high" {
   }
 }
 
-# 2. Alert if Spot fleet CPU is under-utilized (<25% for 15 min while running)
+# 2. Alert if On-Demand fleet CPU is under-utilized (<25% for 15 min while running)
 resource "aws_cloudwatch_metric_alarm" "cpu_low" {
   alarm_name          = "${var.project_name}-cpu-low"
   comparison_operator = "LessThanThreshold"
@@ -32,7 +32,7 @@ resource "aws_cloudwatch_metric_alarm" "cpu_low" {
   statistic           = "Average"
   threshold           = 25
   treat_missing_data  = "notBreaching" # Stays OK when scaled to 0
-  alarm_description   = "Batch Spot fleet CPU < 25% for 15m (under-utilized)"
+  alarm_description   = "Batch On-Demand fleet CPU < 25% for 15m (under-utilized)"
   alarm_actions       = [aws_sns_topic.alerts.arn]
 
   dimensions = {

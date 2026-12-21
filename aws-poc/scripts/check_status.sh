@@ -22,12 +22,12 @@ echo ""
 echo "============================================================"
 echo " 2. AWS BATCH ARRAY JOBS (gba-poc-queue)"
 echo "============================================================"
-for JOB_NAME in gba-discover-100 gba-mine-100; do
+for JOB_NAME in gba-deep-errors-66-spot; do
   FOUND=0
   for STATUS in RUNNING RUNNABLE STARTING SUBMITTED PENDING SUCCEEDED FAILED; do
     JOB_ID=$(aws batch list-jobs \
       --region "$REGION" \
-      --job-queue gba-poc-queue \
+      --job-queue gba-poc-spot-queue \
       --job-status "$STATUS" \
       --query "jobSummaryList[?jobName=='${JOB_NAME}']|[0].jobId" \
       --output text)

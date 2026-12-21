@@ -243,7 +243,7 @@ resource "aws_launch_template" "batch_ec2" {
   block_device_mappings {
     device_name = "/dev/xvda"
     ebs {
-      volume_size           = 150
+      volume_size           = 200
       volume_type           = "gp3"
       iops                  = 3000
       throughput            = 250
@@ -266,18 +266,18 @@ EOF
 }
 
 # -----------------------------------------------------------------------------
-# 5. AWS Batch (EC2 Spot Compute Environment, Queue, Job Definition)
+# 5. AWS Batch (EC2 On-Demand Compute Environment, Queue, Job Definition)
 # -----------------------------------------------------------------------------
-resource "aws_batch_compute_environment" "spot" {
-  compute_environment_name = "${var.project_name}-spot-ce"
+resource "aws_batch_compute_environment" "ondemand" {
+  compute_environment_name = "${var.project_name}-ondemand-ce"
   type                     = "MANAGED"
 
   compute_resources {
-    type                = "SPOT"
-    allocation_strategy = "SPOT_CAPACITY_OPTIMIZED"
+    type                = "EC2"
+    allocation_strategy = "BEST_FIT_PROGRESSIVE"
     min_vcpus           = 0
     max_vcpus           = 64
-    instance_type       = ["m6i.2xlarge", "m6a.2xlarge", "m5.2xlarge", "m5a.2xlarge"]
+    instance_type       = ["r6i.2xlarge", "r6a.2xlarge", "r5.2xlarge"]
     instance_role       = aws_iam_instance_profile.ecs_instance.arn
     subnets             = aws_subnet.public[*].id
     security_group_ids  = [aws_security_group.batch_outbound_only.id]
@@ -300,7 +300,7 @@ resource "aws_batch_job_queue" "main" {
 
   compute_environment_order {
     order               = 1
-    compute_environment = aws_batch_compute_environment.spot.arn
+    compute_environment = aws_batch_compute_environment.ondemand.arn
   }
 }
 
@@ -310,7 +310,7 @@ resource "aws_batch_job_definition" "worker" {
   platform_capabilities = ["EC2"]
 
   retry_strategy {
-    attempts = 3
+    attempts = 1
   }
 
   timeout {
@@ -324,7 +324,7 @@ resource "aws_batch_job_definition" "worker" {
     privileged       = true
     resourceRequirements = [
       { type = "VCPU", value = "8" },
-      { type = "MEMORY", value = "28000" }
+      { type = "MEMORY", value = "56000" }
     ]
     environment = [
       { name = "TMPDIR", value = "/var/tmp" },
@@ -353,4 +353,40 @@ resource "aws_batch_job_definition" "worker" {
       }
     }
   })
+}
+
+resource "aws_batch_compute_environment" "spot_discovery" {
+  compute_environment_name = "${var.project_name}-spot-ce"
+  type                     = "MANAGED"
+
+  compute_resources {
+    type                = "SPOT"
+    allocation_strategy = "SPOT_CAPACITY_OPTIMIZED"
+    min_vcpus           = 0
+    max_vcpus           = 256
+    instance_type       = ["r6i.2xlarge", "r6a.2xlarge", "r5.2xlarge"]
+    instance_role       = aws_iam_instance_profile.ecs_instance.arn
+    subnets             = aws_subnet.public[*].id
+    security_group_ids  = [aws_security_group.batch_outbound_only.id]
+
+    ec2_configuration {
+      image_type = "ECS_AL2023"
+    }
+
+    launch_template {
+      launch_template_id = aws_launch_template.batch_ec2.id
+      version            = "$Latest"
+    }
+  }
+}
+
+resource "aws_batch_job_queue" "spot" {
+  name     = "${var.project_name}-spot-queue"
+  state    = "ENABLED"
+  priority = 1
+
+  compute_environment_order {
+    order               = 1
+    compute_environment = aws_batch_compute_environment.spot_discovery.arn
+  }
 }

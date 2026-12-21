@@ -7,7 +7,7 @@ START_TIME=$(date -u -d "30 minutes ago" +"%Y-%m-%dT%H:%M:%SZ")
 
 INSTANCES=$(aws ec2 describe-instances \
   --region "$REGION" \
-  --filters "Name=instance-lifecycle,Values=spot" "Name=instance-state-name,Values=running" \
+  --filters "Name=instance-state-name,Values=running" \
   --query 'Reservations[].Instances[].[InstanceId,InstanceType]' \
   --output text)
 
